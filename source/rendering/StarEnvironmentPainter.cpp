@@ -3,6 +3,8 @@
 #include "StarLexicalCast.hpp"
 #include "StarLogging.hpp"
 #include "StarMathCommon.hpp"
+#include "StarRoot.hpp"
+#include "StarAssets.hpp"
 #include "StarTime.hpp"
 #include "StarXXHash.hpp"
 
@@ -29,6 +31,8 @@ EnvironmentPainter::EnvironmentPainter(RendererPtr renderer) {
   m_renderer = std::move(renderer);
   m_textureGroup = make_shared<AssetTextureGroup>(m_renderer->createTextureGroup(TextureGroupSize::Large));
   m_timer = 0;
+  m_reloadTracker = make_shared<TrackerListener>();
+  Root::singleton().registerReloadListener(m_reloadTracker);
   m_rayPerlin = PerlinF(1, RayPerlinFrequency, RayPerlinAmplitude, 0, 2.0f, 2.0f, Random::randu64());
 }
 
@@ -36,6 +40,53 @@ void EnvironmentPainter::update(float dt) {
   // Allows the rays to change alpha with time.
   m_timer += dt;
   m_timer = std::fmod(m_timer, Constants::pi * 100000.0);
+}
+
+void EnvironmentPainter::setParallaxTrim(bool trim) {
+  m_parallaxTrim = trim;
+}
+
+Maybe<EnvironmentPainter::ParallaxBounds> EnvironmentPainter::parallaxBounds(AssetPath const& path, Vec2U textureSize) {
+  if (auto found = m_parallaxBounds.ptr(path))
+    return *found;
+
+  auto image = Root::singleton().assets()->tryImage(path);
+  if (!image || image->size() != textureSize)
+    return {};
+
+  ParallaxBounds bounds;
+  if (image->bytesPerPixel() < 4) {
+    // No alpha channel, nothing to trim.
+    bounds.rect = RectF::withSize(Vec2F(), Vec2F(textureSize));
+  } else {
+    unsigned width = image->width(), height = image->height();
+    unsigned minX = width, maxX = 0, minY = height, maxY = 0;
+    for (unsigned y = 0; y < height; ++y) {
+      for (unsigned x = 0; x < width; ++x) {
+        if (image->get(x, y)[3] != 0) {
+          minX = std::min(minX, x);
+          maxX = std::max(maxX, x);
+          minY = std::min(minY, y);
+          maxY = std::max(maxY, y);
+        }
+      }
+    }
+    if (minX > maxX || minY > maxY) {
+      bounds.empty = true;
+    } else {
+      // Leave a margin so texture filtering at the edges gives the same result as the full quad.
+      float const margin = 2.0f;
+      bounds.rect = RectF(
+          Vec2F(std::max(0.0f, (float)minX - margin), std::max(0.0f, (float)minY - margin)),
+          Vec2F(std::min((float)width, (float)maxX + 1.0f + margin), std::min((float)height, (float)maxY + 1.0f + margin)));
+    }
+  }
+
+  // Parallax images are few; this only bounds growth if many biomes are visited in one session.
+  if (m_parallaxBounds.size() > 1024)
+    m_parallaxBounds.clear();
+  m_parallaxBounds.set(path, bounds);
+  return bounds;
 }
 
 void EnvironmentPainter::renderStars(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky) {
@@ -241,6 +292,9 @@ void EnvironmentPainter::renderParallaxLayers(
 
   auto& primitives = m_renderer->immediatePrimitives();
 
+  if (m_reloadTracker->pullTriggered())
+    m_parallaxBounds.clear();
+
   size_t layerIndex = 0;
   for (auto& layer : layers) {
     ++layerIndex;
@@ -313,6 +367,10 @@ void EnvironmentPainter::renderParallaxLayers(
 
     float lightMapMultiplier = (!layer.unlit && layer.lightMapped) ? 1.0f : 0.0f;
 
+    // Non-transparent bounds per texture; resolved lazily once the texture is available.
+    struct Trim { bool resolved = false; Maybe<ParallaxBounds> bounds; };
+    List<Trim> trims(layer.textures.size());
+
     for (int y = bottom; y <= top; ++y) {
       if (!(parallaxRepeat[1] || y == 0) || y > tileLimitTop || y + 1 < tileLimitBottom)
         continue;
@@ -330,16 +388,35 @@ void EnvironmentPainter::renderParallaxLayers(
         if (tileLimitBottom != bottom && y < tileLimitBottom)
           anchorPoint[1] += fpart(tileLimitBottom) * parallaxPixels[1];
 
-        for (auto const& textureImage : layer.textures) {
-          AssetPath withDirectives = textureImage;
+        for (size_t textureIndex = 0; textureIndex < layer.textures.size(); ++textureIndex) {
+          AssetPath withDirectives = layer.textures[textureIndex];
           withDirectives.directives <<= layer.directives;
           if (auto texture = m_textureGroup->tryTexture(withDirectives)) {
-            RectF drawRect = RectF::withSize(anchorPoint, subImage.size() * camera.pixelRatio());
+            RectF quadSub = subImage;
+            Vec2F quadAnchor = anchorPoint;
+            if (m_parallaxTrim) {
+              auto& trim = trims[textureIndex];
+              if (!trim.resolved) {
+                trim.bounds = parallaxBounds(withDirectives, texture->size());
+                trim.resolved = true;
+              }
+              if (trim.bounds) {
+                if (trim.bounds->empty)
+                  continue;
+                Vec2F cropMin = subImage.min().piecewiseMax(trim.bounds->rect.min());
+                Vec2F cropMax = subImage.max().piecewiseMin(trim.bounds->rect.max());
+                if (cropMax[0] <= cropMin[0] || cropMax[1] <= cropMin[1])
+                  continue;
+                quadAnchor = anchorPoint + (cropMin - subImage.min()) * camera.pixelRatio();
+                quadSub = RectF(cropMin, cropMax);
+              }
+            }
+            RectF drawRect = RectF::withSize(quadAnchor, quadSub.size() * camera.pixelRatio());
             primitives.emplace_back(std::in_place_type_t<RenderQuad>(), std::move(texture),
-                RenderVertex{drawRect.min(), subImage.min(), drawColor, lightMapMultiplier},
-                RenderVertex{{drawRect.xMax(), drawRect.yMin()}, {subImage.xMax(), subImage.yMin()}, drawColor, lightMapMultiplier},
-                RenderVertex{drawRect.max(), subImage.max(), drawColor, lightMapMultiplier},
-                RenderVertex{{drawRect.xMin(), drawRect.yMax()}, {subImage.xMin(), subImage.yMax()}, drawColor, lightMapMultiplier});
+                RenderVertex{drawRect.min(), quadSub.min(), drawColor, lightMapMultiplier},
+                RenderVertex{{drawRect.xMax(), drawRect.yMin()}, {quadSub.xMax(), quadSub.yMin()}, drawColor, lightMapMultiplier},
+                RenderVertex{drawRect.max(), quadSub.max(), drawColor, lightMapMultiplier},
+                RenderVertex{{drawRect.xMin(), drawRect.yMax()}, {quadSub.xMin(), quadSub.yMax()}, drawColor, lightMapMultiplier});
           }
         }
       }
