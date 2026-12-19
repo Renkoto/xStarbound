@@ -472,7 +472,8 @@ void main() {
       finalColor.rgb *= sampleClassicLightMap(fragmentLightMapCoordinate, 1.0 / max(lightMapSize, vec2(1.0))) * finalLightMapMultiplier;
     }
   }
-  if (lightMapEnabled)
+  // With all-zero settings the adjustments below return the colour unchanged; skip the math then.
+  if (lightMapEnabled && (param1.r != 0.0 || param1.g != 0.0 || param1.b != 0.0 || param3.x != 0.0))
     finalColor = applyColourAdjustments(finalColor, param1, param3[0], param2);
   outColor = finalColor;
 }
