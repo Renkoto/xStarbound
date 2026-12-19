@@ -119,9 +119,14 @@ vec4 bicubicSample(sampler2D tex, vec2 texcoord, vec2 texscale) {
 }
 
 vec3 sampleClassicLightMap(vec2 texcoord, vec2 texscale) {
-  vec4 b = bicubicSample(tileLightMap, texcoord, texscale);
   vec4 a = bicubicSample(lightMap, texcoord, texscale);
 
+  // The tile light map is only filled in by tile placement previews; otherwise it's a 1x1 empty
+  // texture, so skip its four extra taps.
+  if (textureSize(tileLightMap, 0).x <= 1)
+    return a.rgb;
+
+  vec4 b = bicubicSample(tileLightMap, texcoord, texscale);
   if (b.a <= 0.0)
     return a.rgb;
 
