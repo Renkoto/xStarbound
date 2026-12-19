@@ -859,6 +859,10 @@ void OpenGl20Renderer::setTileGridSize(Vec2U tileGridSize) {
   }
 }
 
+void OpenGl20Renderer::setGpuTimersEnabled(bool enabled) {
+  m_gpuTimersEnabled = enabled;
+}
+
 void OpenGl20Renderer::gpuTimerMark(String const& name) {
   if (!GLEW_VERSION_3_3 && !GLEW_ARB_timer_query) {
     if (!m_gpuTimersUnsupportedLogged) {
@@ -1096,6 +1100,9 @@ void OpenGl20Renderer::setScreenSize(Vec2U screenSize) {
 void OpenGl20Renderer::startFrame() {
   collectGpuTimers();
 
+  if (m_gpuTimersEnabled)
+    gpuTimerMark("clears");
+
   if (m_scissorRect)
     glDisable(GL_SCISSOR_TEST);
 
@@ -1123,6 +1130,9 @@ void OpenGl20Renderer::startFrame() {
 
   if (m_scissorRect)
     glEnable(GL_SCISSOR_TEST);
+
+  if (m_gpuTimersEnabled)
+    gpuTimerMark("");
 }
 
 void OpenGl20Renderer::finishFrame() {

@@ -278,9 +278,16 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
     m_renderer->setGlobalEffectParameter("staticCacheDirty", false);
   }
 
-  // Run GPU world-space lighting stage (e.g. path-traced spectral GI) before drawing world geometry
+  // Set "gpuTimers" to true in the config to log how long the GPU spends on each stage of world rendering.
+  // "gpuTimersParallax" additionally times every parallax layer separately.
+  bool gpuTimers = configuration->get("gpuTimers").optBool().value(false);
+  m_renderer->setGpuTimersEnabled(gpuTimers);
+  auto gpuMark = [&](char const* name) { if (gpuTimers) m_renderer->gpuTimerMark(name); };
+
+  gpuMark("lighting");
   if (stageCallback && !isFullbright && sd.valid)
     stageCallback(RenderStage::Lighting);
+  gpuMark("");
 
   m_tilePainter->setup(m_camera, renderData, m_tileRenderDirectives);
 
@@ -334,26 +341,33 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
     m_renderer->setGlobalEffectParameter("moonVisible", moonVisible);
   }
 
-  // Set "gpuTimers" to true in the config to log how long the GPU spends on each stage of world rendering.
-  // "gpuTimersParallax" additionally times every parallax layer separately.
-  bool gpuTimers = configuration->get("gpuTimers").optBool().value(false);
-  auto gpuMark = [&](char const* name) { if (gpuTimers) m_renderer->gpuTimerMark(name); };
-
-  gpuMark("sky");
-  if (el.stars)
+  if (el.stars) {
+    gpuMark("stars");
     m_environmentPainter->renderStars(starAndDebrisRatio, screenSizeF, renderData.skyRenderData);
-  if (el.debrisFields)
+  }
+  if (el.debrisFields) {
+    gpuMark("debris");
     m_environmentPainter->renderDebrisFields(starAndDebrisRatio, screenSizeF, renderData.skyRenderData);
-  if (el.backOrbiters)
+  }
+  if (el.backOrbiters) {
+    gpuMark("backOrbiters");
     m_environmentPainter->renderBackOrbiters(orbiterAndPlanetRatio, screenSizeF, renderData.skyRenderData);
-  if (el.planetHorizon)
+  }
+  if (el.planetHorizon) {
+    gpuMark("horizon");
     m_environmentPainter->renderPlanetHorizon(orbiterAndPlanetRatio, screenSizeF, renderData.skyRenderData);
-  if (el.sky)
+  }
+  if (el.sky) {
+    gpuMark("sky");
     m_environmentPainter->renderSky(screenSizeF, renderData.skyRenderData);
-  if (el.frontOrbiters)
+  }
+  if (el.frontOrbiters) {
+    gpuMark("frontOrbiters");
     m_environmentPainter->renderFrontOrbiters(orbiterAndPlanetRatio, screenSizeF, renderData.skyRenderData);
+  }
 
   m_renderer->flush();
+  gpuMark("lightWait");
 
   if (stageCallback)
     stageCallback(RenderStage::PreWorld);
@@ -389,7 +403,6 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   }
 
   // Parallax layers
-  gpuMark("parallax");
   m_renderer->setGlobalEffectParameter("renderLayer", 1);
 
   if (el.parallax) {
@@ -402,11 +415,13 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   }
   m_previousCameraCenter = m_camera.centerWorldPosition();
 
+  gpuMark("parallax");
   if (el.parallax && !renderData.parallaxLayers.empty())
     m_environmentPainter->renderParallaxLayers(m_parallaxWorldPosition, m_camera, renderData.parallaxLayers, renderData.skyRenderData,
         gpuTimers && configuration->get("gpuTimersParallax").optBool().value(false));
 
   m_renderer->flush();
+  gpuMark("postParallax");
   if (stageCallback)
     stageCallback(RenderStage::PostParallax);
 

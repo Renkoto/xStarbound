@@ -36,6 +36,7 @@ public:
   void setTileGridSize(Vec2U tileGridSize) override;
   void setFrameBufferHdr(String const& frameBufferId, bool hdr) override;
   void gpuTimerMark(String const& name) override;
+  void setGpuTimersEnabled(bool enabled) override;
   Vec2U currentFrameBufferSize() const override;
   String currentEffectName() const override;
 
@@ -287,6 +288,7 @@ private:
 
   void collectGpuTimers();
 
+  bool m_gpuTimersEnabled = false;
   bool m_gpuTimersUnsupportedLogged = false;
   GLuint m_gpuActiveQuery = 0;
   String m_gpuActiveName;

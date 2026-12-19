@@ -179,6 +179,7 @@ public:
   // (an empty name only ends it). Does nothing if the renderer or driver doesn't support timer queries.
   // Averaged timings are logged periodically.
   virtual void gpuTimerMark(String const& name) { _unused(name); }
+  virtual void setGpuTimersEnabled(bool enabled) { _unused(enabled); }
 
   virtual void setFrameBufferHdr(String const& frameBufferId, bool hdr) { _unused(frameBufferId); _unused(hdr); }
   virtual Vec2U currentFrameBufferSize() const = 0;
