@@ -1106,6 +1106,41 @@ void OpenGl20Renderer::setScreenSize(Vec2U screenSize) {
     glUniform2f(m_fullScreenSizeUniform, (float)m_screenSize[0], (float)m_screenSize[1]);
 }
 
+void OpenGl20Renderer::ensureGlFrameBufferCleared(GlFrameBuffer& frameBuffer) {
+  if (!frameBuffer.needsClear)
+    return;
+  frameBuffer.needsClear = false;
+
+  bool scissor = (bool)m_scissorRect;
+  if (scissor)
+    glDisable(GL_SCISSOR_TEST);
+
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, frameBuffer.drawId());
+  glClear(GL_COLOR_BUFFER_BIT);
+  if (frameBuffer.hasAlt && frameBuffer.altUsed) {
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, frameBuffer.readId(true));
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, frameBuffer.drawId());
+  }
+
+  if (scissor)
+    glEnable(GL_SCISSOR_TEST);
+}
+
+void OpenGl20Renderer::clearDefaultFramebuffer() {
+  if (!m_defaultNeedsClear)
+    return;
+  m_defaultNeedsClear = false;
+
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+  bool scissor = (bool)m_scissorRect;
+  if (scissor)
+    glDisable(GL_SCISSOR_TEST);
+  glClear(GL_COLOR_BUFFER_BIT);
+  if (scissor)
+    glEnable(GL_SCISSOR_TEST);
+}
+
 void OpenGl20Renderer::startFrame() {
   collectGpuTimers();
 
@@ -1115,22 +1150,18 @@ void OpenGl20Renderer::startFrame() {
   if (m_scissorRect)
     glDisable(GL_SCISSOR_TEST);
 
+  // Frame buffers are cleared the first time they are used in a frame, so buffers that are not
+  // used (and the screen when a full-screen blit overwrites it) are not cleared at all.
   for (auto& frameBuffer : m_frameBuffers) {
-    if (frameBuffer.second->clear) {
-      glBindFramebuffer(GL_DRAW_FRAMEBUFFER, frameBuffer.second->drawId());
-      glClear(GL_COLOR_BUFFER_BIT);
-      if (frameBuffer.second->hasAlt && frameBuffer.second->altUsed) {
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, frameBuffer.second->readId(true));
-        glClear(GL_COLOR_BUFFER_BIT);
-      }
-    }
+    frameBuffer.second->needsClear = frameBuffer.second->clear;
     frameBuffer.second->blitted = false;
   }
+  m_defaultNeedsClear = true;
 
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
-  glClear(GL_COLOR_BUFFER_BIT);
 
   if (m_currentFrameBuffer) {
+    ensureGlFrameBufferCleared(*m_currentFrameBuffer);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_currentFrameBuffer->drawId());
     glViewport(0, 0, m_currentFrameBuffer->currentSize[0], m_currentFrameBuffer->currentSize[1]);
   } else {
@@ -1567,6 +1598,8 @@ auto OpenGl20Renderer::createGlRenderBuffer() -> shared_ptr<GlRenderBuffer> {
 }
 
 void OpenGl20Renderer::renderGlBuffer(GlRenderBuffer const& renderBuffer, Mat3F const& transformation) {
+  if (!m_currentFrameBuffer)
+    clearDefaultFramebuffer();
   bool overriddenBlend = (bool)m_blendModeOverride;
   if (overriddenBlend)
     applyBlendMode(*m_blendModeOverride);
@@ -1680,9 +1713,18 @@ void OpenGl20Renderer::blitGlFrameBuffer(RefPtr<GlFrameBuffer> const& frameBuffe
   if (frameBuffer->blitted)
     return;
 
+  ensureGlFrameBufferCleared(*frameBuffer);
+
   Vec2U srcSize = frameBuffer->currentSize;
   Vec2U dstSize = m_currentFrameBuffer ? m_currentFrameBuffer->currentSize : m_screenSize;
   GLuint dstId = m_currentFrameBuffer ? m_currentFrameBuffer->drawId() : 0;
+  if (dstId == 0) {
+    // The blit covers the whole screen; it only needs a clear when scissoring limits the blit.
+    if (m_scissorRect)
+      clearDefaultFramebuffer();
+    else
+      m_defaultNeedsClear = false;
+  }
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dstId);
   glBindFramebuffer(GL_READ_FRAMEBUFFER, frameBuffer->readId(useAlt));
   glBlitFramebuffer(
@@ -1697,12 +1739,15 @@ void OpenGl20Renderer::blitGlFrameBuffer(RefPtr<GlFrameBuffer> const& frameBuffe
 void OpenGl20Renderer::switchGlFrameBuffer(RefPtr<GlFrameBuffer> const& frameBuffer, bool swapBefore) {
   if (swapBefore && frameBuffer->hasAlt)
     frameBuffer->swap();
-  else if (m_currentFrameBuffer == frameBuffer)
+  else if (m_currentFrameBuffer == frameBuffer) {
+    ensureGlFrameBufferCleared(*frameBuffer);
     return;
+  }
 
+  m_currentFrameBuffer = frameBuffer;
+  ensureGlFrameBufferCleared(*frameBuffer);
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, frameBuffer->drawId());
   glViewport(0, 0, frameBuffer->currentSize[0], frameBuffer->currentSize[1]);
-  m_currentFrameBuffer = frameBuffer;
 }
 
 GLint OpenGl20Renderer::Effect::getAttribute(String const& name) {

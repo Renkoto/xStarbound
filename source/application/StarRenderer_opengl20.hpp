@@ -208,6 +208,8 @@ private:
     bool hdr = false;
     bool clear = true;
     bool blitted = false;
+    // Set each frame when clear is on; cleared the first time the buffer is used that frame.
+    bool needsClear = false;
 
     GlFrameBuffer(Json const& config);
     ~GlFrameBuffer();
@@ -263,6 +265,8 @@ private:
   RefPtr<OpenGl20Renderer::GlFrameBuffer> getGlFrameBuffer(String const& id);
   void blitGlFrameBuffer(RefPtr<OpenGl20Renderer::GlFrameBuffer> const& frameBuffer, bool useAlt = false);
   void switchGlFrameBuffer(RefPtr<OpenGl20Renderer::GlFrameBuffer> const& frameBuffer, bool swapBefore = false);
+  void ensureGlFrameBufferCleared(GlFrameBuffer& frameBuffer);
+  void clearDefaultFramebuffer();
 
   Vec2U m_screenSize;
   Vec2U m_tileGridSize = Vec2U(64, 64);
@@ -303,6 +307,7 @@ private:
   RefPtr<GlFrameBuffer> m_currentFrameBuffer;
   BlendMode m_currentBlendMode = BlendMode::Alpha;
   Maybe<BlendMode> m_blendModeOverride;
+  bool m_defaultNeedsClear = false;
 
   RefPtr<GlTexture> m_whiteTexture;
 
