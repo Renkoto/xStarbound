@@ -52,7 +52,7 @@ private:
   static float const RayMinUnscaledAlpha;
   static Vec3B const RayColor;
 
-  void drawRays(float pixelRatio, SkyRenderData const& sky, Vec2F start, float length, double time, float alpha);
+  void drawRays(float pixelRatio, SkyRenderData const& sky, Vec2F start, float length, double time, float alpha, Vec2F const& screenSize);
   void drawRay(float pixelRatio,
       SkyRenderData const& sky,
       Vec2F start,
@@ -61,7 +61,8 @@ private:
       float angle,
       double time,
       Vec3B color,
-      float alpha);
+      float alpha,
+      Vec2F const& screenSize);
   void drawOrbiter(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, SkyOrbiter const& orbiter);
 
   // Non-transparent bounds of a parallax image, in texels. Cached per image path.

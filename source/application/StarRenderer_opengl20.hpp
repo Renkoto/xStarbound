@@ -186,6 +186,8 @@ private:
     List<RefPtr<GlLoneTexture>> extraAttachments;
 
     bool hasAlt = false;
+    // Set when an effect renders into the alt buffer. Unused alt buffers do not need clearing.
+    bool altUsed = false;
     bool swapped = false;
     GLuint altId = 0;
     RefPtr<GlLoneTexture> altTexture;

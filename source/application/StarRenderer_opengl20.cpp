@@ -958,8 +958,11 @@ bool OpenGl20Renderer::switchEffectConfig(String const& name) {
                         ? String("world")
                         : *outFrameBufferId;
     auto outBuf = getGlFrameBuffer(resolvedOutFb);
-    if (effect.doubleBuffered && !outBuf->hasAlt)
-      outBuf->enableAlt();
+    if (effect.doubleBuffered) {
+      if (!outBuf->hasAlt)
+        outBuf->enableAlt();
+      outBuf->altUsed = true;
+    }
     switchGlFrameBuffer(outBuf, effect.doubleBuffered);
   } else {
     m_currentFrameBuffer.reset();
@@ -1110,7 +1113,7 @@ void OpenGl20Renderer::startFrame() {
     if (frameBuffer.second->clear) {
       glBindFramebuffer(GL_DRAW_FRAMEBUFFER, frameBuffer.second->drawId());
       glClear(GL_COLOR_BUFFER_BIT);
-      if (frameBuffer.second->hasAlt) {
+      if (frameBuffer.second->hasAlt && frameBuffer.second->altUsed) {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, frameBuffer.second->readId(true));
         glClear(GL_COLOR_BUFFER_BIT);
       }
