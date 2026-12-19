@@ -34,6 +34,7 @@ public:
   void setEffectTexture(String const& textureName, Image const& image) override;
   void setTexture(String const& textureName, Image const& image) override;
   void setTileGridSize(Vec2U tileGridSize) override;
+  void setFrameBufferHdr(String const& frameBufferId, bool hdr) override;
   Vec2U currentFrameBufferSize() const override;
   String currentEffectName() const override;
 
@@ -191,6 +192,8 @@ private:
     Json config;
     JsonArray attachmentConfigs;
     Maybe<String> explicitFormat;
+    Maybe<String> configuredFormat;
+    bool reducedPrecision = false;
     SizeMode sizeMode = SizeMode::Screen;
     unsigned sizeDiv = 1;
     unsigned sizeMul = 1;
@@ -206,6 +209,9 @@ private:
 
     void enableAlt();
     void resize(Vec2U const& newSize);
+    bool canReducePrecision() const;
+    void setReducedPrecision(bool reduced);
+    void reallocateTextures();
     GLuint drawId() const;
     GLuint readId(bool useAlt) const;
     RefPtr<GlLoneTexture> resolveForSampling(bool useAlt, unsigned attachmentIdx = 0);

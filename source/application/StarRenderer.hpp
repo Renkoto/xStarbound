@@ -170,6 +170,12 @@ public:
   virtual void setEffectTexture(String const& textureName, Image const& image) = 0;
   virtual void setTexture(String const& textureName, Image const& image) = 0;
   virtual void setTileGridSize(Vec2U tileGridSize) = 0;
+
+  // Lets a renderer switch a high precision (16-bit float) frame buffer to an 8-bit one while the
+  // extra precision isn't needed, which halves the memory traffic of blending into it. Frame buffers
+  // that explicitly ask for HDR are left alone. Does nothing if the frame buffer doesn't exist or the
+  // renderer doesn't support it.
+  virtual void setFrameBufferHdr(String const& frameBufferId, bool hdr) { _unused(frameBufferId); _unused(hdr); }
   virtual Vec2U currentFrameBufferSize() const = 0;
   virtual String currentEffectName() const = 0;
 
