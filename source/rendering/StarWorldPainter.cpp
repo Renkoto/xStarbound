@@ -415,6 +415,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   }
   m_previousCameraCenter = m_camera.centerWorldPosition();
 
+  m_environmentPainter->setParallaxTrim(configuration->get("parallaxTrim").optBool().value(true));
   gpuMark("parallax");
   if (el.parallax && !renderData.parallaxLayers.empty())
     m_environmentPainter->renderParallaxLayers(m_parallaxWorldPosition, m_camera, renderData.parallaxLayers, renderData.skyRenderData,

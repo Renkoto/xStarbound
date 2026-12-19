@@ -8,6 +8,7 @@
 #include "StarWorldCamera.hpp"
 #include "StarPerlin.hpp"
 #include "StarRandomPoint.hpp"
+#include "StarListener.hpp"
 
 namespace Star {
 
@@ -29,6 +30,9 @@ public:
   void renderParallaxLayers(Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky, bool gpuTimers = false);
 
   void cleanup(int64_t textureTimeout);
+
+  // Crop parallax quads to the non-transparent part of their images (same picture, less fill).
+  void setParallaxTrim(bool trim);
 
 private:
   static float const SunriseTime;
@@ -60,6 +64,13 @@ private:
       float alpha);
   void drawOrbiter(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, SkyOrbiter const& orbiter);
 
+  // Non-transparent bounds of a parallax image, in texels. Cached per image path.
+  struct ParallaxBounds {
+    bool empty = false;
+    RectF rect;
+  };
+  Maybe<ParallaxBounds> parallaxBounds(AssetPath const& path, Vec2U textureSize);
+
   uint64_t starsHash(SkyRenderData const& sky, Vec2F const& viewSize) const;
   void setupStars(SkyRenderData const& sky);
 
@@ -67,6 +78,9 @@ private:
   AssetTextureGroupPtr m_textureGroup;
 
   double m_timer;
+  bool m_parallaxTrim = true;
+  HashMap<AssetPath, Maybe<ParallaxBounds>> m_parallaxBounds;
+  TrackerListenerPtr m_reloadTracker;
   PerlinF m_rayPerlin;
 
   uint64_t m_starsHash;
