@@ -235,15 +235,20 @@ void EnvironmentPainter::renderSky(Vec2F const& screenSize, SkyRenderData const&
 
 // TODO: Fix this to work with decimal zoom levels. Currently, the clouds shake rapidly when interpolating between zoom levels.
 void EnvironmentPainter::renderParallaxLayers(
-    Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky) {
+    Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky, bool gpuTimers) {
 
   // Note: the "parallax space" referenced below is a grid where the scale of each cell is the size of the parallax image
 
   auto& primitives = m_renderer->immediatePrimitives();
 
+  size_t layerIndex = 0;
   for (auto& layer : layers) {
+    ++layerIndex;
     if (layer.alpha == 0)
       continue;
+
+    if (gpuTimers)
+      m_renderer->gpuTimerMark(strf("p{}:{}", layerIndex, AssetPath(layer.textures.first()).basePath.rsplit("/", 1).last()));
 
     Vec4B drawColor;
     if (layer.unlit || layer.lightMapped)

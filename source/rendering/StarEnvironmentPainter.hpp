@@ -26,7 +26,7 @@ public:
   void renderFrontOrbiters(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky);
   void renderSky(Vec2F const& screenSize, SkyRenderData const& sky);
 
-  void renderParallaxLayers(Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky);
+  void renderParallaxLayers(Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky, bool gpuTimers = false);
 
   void cleanup(int64_t textureTimeout);
 

@@ -335,6 +335,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   }
 
   // Set "gpuTimers" to true in the config to log how long the GPU spends on each stage of world rendering.
+  // "gpuTimersParallax" additionally times every parallax layer separately.
   bool gpuTimers = configuration->get("gpuTimers").optBool().value(false);
   auto gpuMark = [&](char const* name) { if (gpuTimers) m_renderer->gpuTimerMark(name); };
 
@@ -402,7 +403,8 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   m_previousCameraCenter = m_camera.centerWorldPosition();
 
   if (el.parallax && !renderData.parallaxLayers.empty())
-    m_environmentPainter->renderParallaxLayers(m_parallaxWorldPosition, m_camera, renderData.parallaxLayers, renderData.skyRenderData);
+    m_environmentPainter->renderParallaxLayers(m_parallaxWorldPosition, m_camera, renderData.parallaxLayers, renderData.skyRenderData,
+        gpuTimers && configuration->get("gpuTimersParallax").optBool().value(false));
 
   m_renderer->flush();
   if (stageCallback)
