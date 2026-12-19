@@ -186,6 +186,9 @@ public:
   // Overrides the effect blend mode for the next flush() only, so one fully opaque layer can be
   // drawn without reading the destination. Pass an empty Maybe to go back to the effect blend mode.
   virtual void setBlendModeOverride(Maybe<BlendMode> const& mode) { _unused(mode); }
+
+  // When true, the next "world" effect renders straight to the screen instead of the world frame buffer.
+  virtual void setWorldDirectToScreen(bool direct) { _unused(direct); }
   virtual Vec2U currentFrameBufferSize() const = 0;
   virtual String currentEffectName() const = 0;
 

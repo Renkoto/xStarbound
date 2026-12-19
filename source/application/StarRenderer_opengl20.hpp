@@ -36,6 +36,7 @@ public:
   void setTileGridSize(Vec2U tileGridSize) override;
   void setFrameBufferHdr(String const& frameBufferId, bool hdr) override;
   void setBlendModeOverride(Maybe<BlendMode> const& mode) override;
+  void setWorldDirectToScreen(bool direct) override;
   void gpuTimerMark(String const& name) override;
   void setGpuTimersEnabled(bool enabled) override;
   Vec2U currentFrameBufferSize() const override;
@@ -308,6 +309,7 @@ private:
   BlendMode m_currentBlendMode = BlendMode::Alpha;
   Maybe<BlendMode> m_blendModeOverride;
   bool m_defaultNeedsClear = false;
+  bool m_worldDirect = false;
 
   RefPtr<GlTexture> m_whiteTexture;
 

@@ -505,6 +505,9 @@ void ClientApplication::render() {
     WorldClientPtr worldClient = m_universeClient->worldClient();
     if (worldClient) {
       auto totalStart = Time::monotonicMicroseconds();
+      // Without an active post-process layer nothing reads the world frame buffer, so draw the world
+      // straight to the screen and skip the full-screen copy back.
+      renderer->setWorldDirectToScreen(!hasActivePostProcessLayers());
       renderer->switchEffectConfig("world");
       auto clientStart = totalStart;
       worldClient->render(m_renderData, TilePainter::BorderTileSize);
@@ -592,6 +595,26 @@ String ClientApplication::preprocessShaderSource(AssetsConstPtr const& assets, S
   }
 
   return result;
+}
+
+bool ClientApplication::hasActivePostProcessLayers() {
+  auto config = m_root->configuration();
+  for (auto& layer : m_postProcessLayers) {
+    if (layer.passes == 0)
+      continue;
+    if (layer.group) {
+      bool groupEnabled = layer.group->configKey
+                              ? config->get(*layer.group->configKey).optBool().value(layer.group->enabled)
+                              : layer.group->enabled;
+      if (!groupEnabled)
+        continue;
+    }
+    if (layer.configFlag && !config->get(*layer.configFlag).optBool().value(true))
+      continue;
+    // A layer whose runtime condition is false is skipped by runRenderStage; assume it can run otherwise.
+    return true;
+  }
+  return false;
 }
 
 void ClientApplication::runRenderStage(RenderStage stage) {

@@ -234,6 +234,10 @@ void OpenGl20Renderer::setBlendModeOverride(Maybe<BlendMode> const& mode) {
   m_blendModeOverride = mode;
 }
 
+void OpenGl20Renderer::setWorldDirectToScreen(bool direct) {
+  m_worldDirect = direct;
+}
+
 OpenGl20Renderer::GlFrameBuffer::GlFrameBuffer(Json const& fbConfig) : config(fbConfig) {
   clear = config.getBool("clear", true);
 
@@ -963,12 +967,21 @@ bool OpenGl20Renderer::switchEffectConfig(String const& name) {
                         ? String("world")
                         : *outFrameBufferId;
     auto outBuf = getGlFrameBuffer(resolvedOutFb);
-    if (effect.doubleBuffered) {
-      if (!outBuf->hasAlt)
-        outBuf->enableAlt();
-      outBuf->altUsed = true;
+    if (m_worldDirect && resolvedOutFb == "world") {
+      // Draw the world straight to the screen. Mark the world buffer as already shown so the
+      // interface effect does not copy it back over the frame.
+      outBuf->blitted = true;
+      m_currentFrameBuffer.reset();
+      glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+      glViewport(0, 0, m_screenSize[0], m_screenSize[1]);
+    } else {
+      if (effect.doubleBuffered) {
+        if (!outBuf->hasAlt)
+          outBuf->enableAlt();
+        outBuf->altUsed = true;
+      }
+      switchGlFrameBuffer(outBuf, effect.doubleBuffered);
     }
-    switchGlFrameBuffer(outBuf, effect.doubleBuffered);
   } else {
     m_currentFrameBuffer.reset();
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
