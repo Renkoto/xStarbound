@@ -175,6 +175,11 @@ public:
   // extra precision isn't needed, which halves the memory traffic of blending into it. Frame buffers
   // that explicitly ask for HDR are left alone. Does nothing if the frame buffer doesn't exist or the
   // renderer doesn't support it.
+  // Debugging aid: ends the current GPU timer, if any, and starts a new one with the given name
+  // (an empty name only ends it). Does nothing if the renderer or driver doesn't support timer queries.
+  // Averaged timings are logged periodically.
+  virtual void gpuTimerMark(String const& name) { _unused(name); }
+
   virtual void setFrameBufferHdr(String const& frameBufferId, bool hdr) { _unused(frameBufferId); _unused(hdr); }
   virtual Vec2U currentFrameBufferSize() const = 0;
   virtual String currentEffectName() const = 0;

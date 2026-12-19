@@ -35,6 +35,7 @@ public:
   void setTexture(String const& textureName, Image const& image) override;
   void setTileGridSize(Vec2U tileGridSize) override;
   void setFrameBufferHdr(String const& frameBufferId, bool hdr) override;
+  void gpuTimerMark(String const& name) override;
   Vec2U currentFrameBufferSize() const override;
   String currentEffectName() const override;
 
@@ -283,6 +284,17 @@ private:
 
   StringMap<RefPtr<GlLoneTexture>> m_textures;
   StringMap<RefPtr<GlFrameBuffer>> m_frameBuffers;
+
+  void collectGpuTimers();
+
+  bool m_gpuTimersUnsupportedLogged = false;
+  GLuint m_gpuActiveQuery = 0;
+  String m_gpuActiveName;
+  List<pair<String, GLuint>> m_gpuPendingQueries;
+  List<GLuint> m_gpuFreeQueries;
+  StringMap<double> m_gpuTimerTotals;
+  List<String> m_gpuTimerOrder;
+  unsigned m_gpuTimerFrames = 0;
   RefPtr<GlFrameBuffer> m_currentFrameBuffer;
   BlendMode m_currentBlendMode = BlendMode::Alpha;
 
