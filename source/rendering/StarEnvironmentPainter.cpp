@@ -224,9 +224,11 @@ void EnvironmentPainter::renderSky(Vec2F const& screenSize, SkyRenderData const&
       RenderVertex{screenSize, Vec2F(), sky.topRectColor.toRgba(), 0.0f},
       RenderVertex{Vec2F(0, screenSize[1]), Vec2F(), sky.topRectColor.toRgba(), 0.0f});
 
-  // Flash overlay for Interstellar travel
+  // Flash overlay for Interstellar travel. A fully transparent quad draws nothing, so skip it
+  // instead of blending a screen-sized quad into the framebuffer every frame.
   Vec4B flashColor = sky.flashColor.toRgba();
-  primitives.emplace_back(std::in_place_type_t<RenderQuad>(), RectF(Vec2F(), screenSize), flashColor, 0.0f);
+  if (flashColor[3] != 0)
+    primitives.emplace_back(std::in_place_type_t<RenderQuad>(), RectF(Vec2F(), screenSize), flashColor, 0.0f);
 
   m_renderer->flush();
 }
