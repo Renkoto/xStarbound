@@ -169,6 +169,12 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   auto configuration = Root::singleton().configuration();
   bool fancyLighting = configuration->get("pathTracedLighting").optBool().value(false);
   bool monochromeLighting = configuration->get("monochromeLighting").optBool().value(false);
+
+  // Only xShade needs the 16-bit float world buffer. Classic lighting looks the same on an 8-bit one,
+  // and that halves the bandwidth spent on blending the many full-screen background layers.
+  // Set "hdrWorldBuffer" to true or false in the config to override this.
+  m_renderer->setFrameBufferHdr("world", configuration->get("hdrWorldBuffer").optBool().value(fancyLighting));
+
   bool isFullbright = renderData.isFullbright || m_fullbrightOverride;
 
   // Sync built-in world-space uniforms and world data textures for all shaders

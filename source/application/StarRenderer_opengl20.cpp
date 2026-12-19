@@ -241,6 +241,7 @@ OpenGl20Renderer::GlFrameBuffer::GlFrameBuffer(Json const& fbConfig) : config(fb
     sizeMode = SizeMode::Screen;
 
   explicitFormat = config.optString("format");
+  configuredFormat = explicitFormat;
   attachmentConfigs = config.getArray("attachments", {});
   sizeDiv = max<unsigned>(1, config.getUInt("sizeDiv", 1));
   sizeMul = max<unsigned>(1, config.getUInt("sizeMul", 1));
@@ -406,7 +407,21 @@ void OpenGl20Renderer::GlFrameBuffer::resize(Vec2U const& newSize) {
 
   currentSize = clamped;
 
-  auto resizeTex = [&](RefPtr<GlLoneTexture>& tex, Maybe<String> const& fmtOverride) {
+  reallocateTextures();
+
+  GLint prevDrawFb = 0;
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFb);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, id);
+  glClear(GL_COLOR_BUFFER_BIT);
+  if (hasAlt) {
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, altId);
+    glClear(GL_COLOR_BUFFER_BIT);
+  }
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevDrawFb);
+}
+
+void OpenGl20Renderer::GlFrameBuffer::reallocateTextures() {
+  auto reallocTex = [&](RefPtr<GlLoneTexture>& tex, Maybe<String> const& fmtOverride) {
     if (!tex)
       return;
     tex->textureSize = currentSize;
@@ -417,15 +432,30 @@ void OpenGl20Renderer::GlFrameBuffer::resize(Vec2U const& newSize) {
   };
 
   Maybe<String> firstFmt = attachmentConfigs.empty() ? Maybe<String>() : attachmentConfigs[0].optString("format");
-  resizeTex(texture, firstFmt);
+  reallocTex(texture, firstFmt);
   for (size_t i = 0; i < extraAttachments.size(); ++i)
-    resizeTex(extraAttachments[i], attachmentConfigs[i + 1].optString("format"));
+    reallocTex(extraAttachments[i], attachmentConfigs[i + 1].optString("format"));
 
   if (hasAlt) {
-    resizeTex(altTexture, firstFmt);
+    reallocTex(altTexture, firstFmt);
     for (size_t i = 0; i < altExtraAttachments.size(); ++i)
-      resizeTex(altExtraAttachments[i], attachmentConfigs[i + 1].optString("format"));
+      reallocTex(altExtraAttachments[i], attachmentConfigs[i + 1].optString("format"));
   }
+}
+
+// Only plain RGBA16F frame buffers that don't ask for HDR in their config can be reduced to RGBA8.
+bool OpenGl20Renderer::GlFrameBuffer::canReducePrecision() const {
+  return configuredFormat && configuredFormat->equalsIgnoreCase("RGBA16F") && attachmentConfigs.empty() && !config.contains("hdr");
+}
+
+void OpenGl20Renderer::GlFrameBuffer::setReducedPrecision(bool reduced) {
+  reduced = reduced && canReducePrecision();
+  if (reduced == reducedPrecision)
+    return;
+  reducedPrecision = reduced;
+  explicitFormat = reduced ? Maybe<String>(String("RGBA8")) : configuredFormat;
+
+  reallocateTextures();
 
   GLint prevDrawFb = 0;
   glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFb);
@@ -827,6 +857,11 @@ void OpenGl20Renderer::setTileGridSize(Vec2U tileGridSize) {
     if (pair.second->sizeMode == GlFrameBuffer::SizeMode::TileGrid)
       pair.second->resize(targetFrameBufferSize(*pair.second));
   }
+}
+
+void OpenGl20Renderer::setFrameBufferHdr(String const& frameBufferId, bool hdr) {
+  if (auto ptr = m_frameBuffers.ptr(frameBufferId))
+    (*ptr)->setReducedPrecision(!hdr);
 }
 
 Vec2U OpenGl20Renderer::currentFrameBufferSize() const {
