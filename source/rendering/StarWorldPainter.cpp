@@ -334,6 +334,11 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
     m_renderer->setGlobalEffectParameter("moonVisible", moonVisible);
   }
 
+  // Set "gpuTimers" to true in the config to log how long the GPU spends on each stage of world rendering.
+  bool gpuTimers = configuration->get("gpuTimers").optBool().value(false);
+  auto gpuMark = [&](char const* name) { if (gpuTimers) m_renderer->gpuTimerMark(name); };
+
+  gpuMark("sky");
   if (el.stars)
     m_environmentPainter->renderStars(starAndDebrisRatio, screenSizeF, renderData.skyRenderData);
   if (el.debrisFields)
@@ -383,6 +388,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   }
 
   // Parallax layers
+  gpuMark("parallax");
   m_renderer->setGlobalEffectParameter("renderLayer", 1);
 
   if (el.parallax) {
@@ -427,6 +433,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
     m_renderer->flush();
   };
 
+  gpuMark("background");
   m_renderer->setGlobalEffectParameter("renderLayer", 2);
   renderEntitiesUntil(RenderLayerBackgroundOverlay);
   if (el.backgroundOverlays) drawDrawableSet(renderData.backgroundOverlays, m_overlayRenderDirectives.backgroundOverlays);
@@ -438,6 +445,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   if (stageCallback)
     stageCallback(RenderStage::PostBackground);
 
+  gpuMark("midground");
   m_renderer->setGlobalEffectParameter("renderLayer", 4);
   renderEntitiesUntil(RenderLayerPlatform);
   m_renderer->setGlobalEffectParameter("tileRenderLayer", 2);
@@ -451,6 +459,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   if (stageCallback)
     stageCallback(RenderStage::PostLiquid);
 
+  gpuMark("foreground");
   m_renderer->setGlobalEffectParameter("renderLayer", 6);
   renderEntitiesUntil(RenderLayerMiddleParticle);
   if (el.particles) renderParticles(renderData, Particle::Layer::Middle, m_overlayRenderDirectives.particles);
@@ -466,6 +475,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   if (stageCallback)
     stageCallback(RenderStage::PostForeground);
 
+  gpuMark("overlay");
   m_renderer->setGlobalEffectParameter("renderLayer", 8);
   renderEntitiesUntil(RenderLayerOverlay);
   if (el.nametags) drawDrawableSet(renderData.nametags, m_overlayRenderDirectives.nametags);
@@ -475,6 +485,8 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   auto dimLevel = round(renderData.dimLevel * 255);
   if (dimLevel != 0)
     m_renderer->render(renderFlatRect(RectF::withSize({}, Vec2F(m_camera.screenSize())), Vec4B(renderData.dimColor, dimLevel), 0.0f));
+
+  gpuMark("");
 
   m_previousShaderCameraPos = cameraPos;
   m_prevWorldScreenSize = worldScreenSize;

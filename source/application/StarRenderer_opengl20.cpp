@@ -859,6 +859,71 @@ void OpenGl20Renderer::setTileGridSize(Vec2U tileGridSize) {
   }
 }
 
+void OpenGl20Renderer::gpuTimerMark(String const& name) {
+  if (!GLEW_VERSION_3_3 && !GLEW_ARB_timer_query) {
+    if (!m_gpuTimersUnsupportedLogged) {
+      Logger::warn("GPU timers requested, but the driver doesn't support timer queries.");
+      m_gpuTimersUnsupportedLogged = true;
+    }
+    return;
+  }
+
+  flush();
+
+  if (m_gpuActiveQuery) {
+    glEndQuery(GL_TIME_ELAPSED);
+    m_gpuPendingQueries.append({m_gpuActiveName, m_gpuActiveQuery});
+    m_gpuActiveQuery = 0;
+  }
+
+  if (name.empty())
+    return;
+
+  if (m_gpuFreeQueries.empty()) {
+    GLuint id = 0;
+    glGenQueries(1, &id);
+    m_gpuFreeQueries.append(id);
+  }
+  m_gpuActiveQuery = m_gpuFreeQueries.takeLast();
+  m_gpuActiveName = name;
+  glBeginQuery(GL_TIME_ELAPSED, m_gpuActiveQuery);
+}
+
+// Reads back finished timer queries without stalling and logs an average every few hundred frames.
+void OpenGl20Renderer::collectGpuTimers() {
+  if (m_gpuPendingQueries.empty() && !m_gpuActiveQuery)
+    return;
+
+  while (!m_gpuPendingQueries.empty()) {
+    auto& front = m_gpuPendingQueries.first();
+    GLuint available = 0;
+    glGetQueryObjectuiv(front.second, GL_QUERY_RESULT_AVAILABLE, &available);
+    if (!available)
+      break;
+    GLuint nanoseconds = 0;
+    glGetQueryObjectuiv(front.second, GL_QUERY_RESULT, &nanoseconds);
+    if (!m_gpuTimerTotals.contains(front.first))
+      m_gpuTimerOrder.append(front.first);
+    m_gpuTimerTotals[front.first] += nanoseconds / 1.0e6;
+    m_gpuFreeQueries.append(front.second);
+    m_gpuPendingQueries.eraseAt(0);
+  }
+
+  if (++m_gpuTimerFrames >= 300) {
+    String report;
+    double total = 0;
+    for (auto const& name : m_gpuTimerOrder) {
+      double average = m_gpuTimerTotals[name] / m_gpuTimerFrames;
+      total += average;
+      report += strf("{}: {:.2f} ms, ", name, average);
+    }
+    Logger::info("GPU stage times (average over {} frames): {}total: {:.2f} ms", m_gpuTimerFrames, report, total);
+    m_gpuTimerTotals.clear();
+    m_gpuTimerOrder.clear();
+    m_gpuTimerFrames = 0;
+  }
+}
+
 void OpenGl20Renderer::setFrameBufferHdr(String const& frameBufferId, bool hdr) {
   if (auto ptr = m_frameBuffers.ptr(frameBufferId))
     (*ptr)->setReducedPrecision(!hdr);
@@ -1029,6 +1094,8 @@ void OpenGl20Renderer::setScreenSize(Vec2U screenSize) {
 }
 
 void OpenGl20Renderer::startFrame() {
+  collectGpuTimers();
+
   if (m_scissorRect)
     glDisable(GL_SCISSOR_TEST);
 
