@@ -154,6 +154,63 @@ Maybe<EnvironmentPainter::ParallaxBounds> EnvironmentPainter::parallaxBounds(Ass
   return bounds;
 }
 
+Maybe<EnvironmentPainter::ParallaxOpaque> EnvironmentPainter::parallaxOpaque(AssetPath const& path, Vec2U textureSize) {
+  if (auto found = m_parallaxOpaque.ptr(path))
+    return *found;
+
+  auto image = Root::singleton().assets()->tryImage(path);
+  if (!image || image->size() != textureSize)
+    return {};
+
+  ParallaxOpaque result;
+  if (image->pixelFormat() == PixelFormat::RGBA32 || image->pixelFormat() == PixelFormat::BGRA32) {
+    unsigned width = image->width(), height = image->height();
+    uint8_t const* data = image->data();
+    List<unsigned> heights(width, 0);
+    List<unsigned> stack;
+    unsigned bestArea = 0, bestX0 = 0, bestX1 = 0, bestY0 = 0, bestY1 = 0;
+
+    // Largest rectangle of texels with full alpha, one row at a time (largest rectangle in a histogram).
+    for (unsigned y = 0; y < height; ++y) {
+      uint8_t const* row = data + (size_t)y * width * 4;
+      for (unsigned x = 0; x < width; ++x)
+        heights[x] = row[x * 4 + 3] == 255 ? heights[x] + 1 : 0;
+
+      stack.clear();
+      for (unsigned x = 0; x <= width; ++x) {
+        unsigned h = x < width ? heights[x] : 0;
+        while (!stack.empty() && heights[stack.last()] >= h) {
+          unsigned hh = heights[stack.last()];
+          stack.removeLast();
+          if (hh > 0) {
+            unsigned startX = stack.empty() ? 0 : stack.last() + 1;
+            unsigned area = hh * (x - startX);
+            if (area > bestArea) {
+              bestArea = area;
+              bestX0 = startX;
+              bestX1 = x;
+              bestY0 = y + 1 - hh;
+              bestY1 = y + 1;
+            }
+          }
+        }
+        stack.append(x);
+      }
+    }
+
+    // Leave a 1 texel margin so bilinear filtering never blends with a transparent neighbour.
+    if (bestArea > 0 && bestX1 > bestX0 + 2 && bestY1 > bestY0 + 2) {
+      result.empty = false;
+      result.rect = RectF(Vec2F((float)(bestX0 + 1), (float)(bestY0 + 1)), Vec2F((float)(bestX1 - 1), (float)(bestY1 - 1)));
+    }
+  }
+
+  if (m_parallaxOpaque.size() > 1024)
+    m_parallaxOpaque.clear();
+  m_parallaxOpaque.set(path, result);
+  return result;
+}
+
 void EnvironmentPainter::renderStars(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky) {
   if (!sky.settings)
     return;
@@ -370,8 +427,26 @@ void EnvironmentPainter::renderParallaxLayers(
 
   auto& primitives = m_renderer->immediatePrimitives();
 
-  if (m_reloadTracker->pullTriggered())
+  if (m_reloadTracker->pullTriggered()) {
     m_parallaxBounds.clear();
+    m_parallaxOpaque.clear();
+  }
+
+  struct PendingQuad {
+    TexturePtr texture;
+    RectF screen;
+    RectF uv;
+    Vec4B color;
+    float lightMapMultiplier;
+  };
+  struct PendingLayer {
+    List<PendingQuad> quads;
+    List<PendingQuad> visible;
+    List<RectI> opaque; // Screen rects (xMin..xMax, yMin..yMax, exclusive) that are fully opaque.
+    String timerName;
+  };
+  List<PendingLayer> pending;
+  Vec2F screenSize = Vec2F(camera.screenSize());
 
   size_t layerIndex = 0;
   for (auto& layer : layers) {
@@ -379,8 +454,9 @@ void EnvironmentPainter::renderParallaxLayers(
     if (layer.alpha == 0)
       continue;
 
+    PendingLayer pendingLayer;
     if (gpuTimers)
-      m_renderer->gpuTimerMark(strf("p{}:{}", layerIndex, AssetPath(layer.textures.first()).basePath.rsplit("/", 1).last()));
+      pendingLayer.timerName = strf("p{}:{}", layerIndex, AssetPath(layer.textures.first()).basePath.rsplit("/", 1).last());
 
     Vec4B drawColor;
     if (layer.unlit || layer.lightMapped)
@@ -445,8 +521,13 @@ void EnvironmentPainter::renderParallaxLayers(
 
     float lightMapMultiplier = (!layer.unlit && layer.lightMapped) ? 1.0f : 0.0f;
 
-    // Non-transparent bounds per texture; resolved lazily once the texture is available.
-    struct Trim { bool resolved = false; Maybe<ParallaxBounds> bounds; };
+    // Non-transparent bounds and opaque area per texture; resolved lazily once the texture is available.
+    struct Trim {
+      bool boundsResolved = false;
+      Maybe<ParallaxBounds> bounds;
+      bool opaqueResolved = false;
+      Maybe<ParallaxOpaque> opaque;
+    };
     List<Trim> trims(layer.textures.size());
 
     for (int y = bottom; y <= top; ++y) {
@@ -470,13 +551,14 @@ void EnvironmentPainter::renderParallaxLayers(
           AssetPath withDirectives = layer.textures[textureIndex];
           withDirectives.directives <<= layer.directives;
           if (auto texture = m_textureGroup->tryTexture(withDirectives)) {
+            float pixelRatio = camera.pixelRatio();
             RectF quadSub = subImage;
             Vec2F quadAnchor = anchorPoint;
             if (m_parallaxTrim) {
               auto& trim = trims[textureIndex];
-              if (!trim.resolved) {
+              if (!trim.boundsResolved) {
                 trim.bounds = parallaxBounds(withDirectives, texture->size());
-                trim.resolved = true;
+                trim.boundsResolved = true;
               }
               if (trim.bounds) {
                 if (trim.bounds->empty)
@@ -485,19 +567,134 @@ void EnvironmentPainter::renderParallaxLayers(
                 Vec2F cropMax = subImage.max().piecewiseMin(trim.bounds->rect.max());
                 if (cropMax[0] <= cropMin[0] || cropMax[1] <= cropMin[1])
                   continue;
-                quadAnchor = anchorPoint + (cropMin - subImage.min()) * camera.pixelRatio();
+                quadAnchor = anchorPoint + (cropMin - subImage.min()) * pixelRatio;
                 quadSub = RectF(cropMin, cropMax);
               }
             }
-            RectF drawRect = RectF::withSize(quadAnchor, quadSub.size() * camera.pixelRatio());
-            primitives.emplace_back(std::in_place_type_t<RenderQuad>(), std::move(texture),
-                RenderVertex{drawRect.min(), quadSub.min(), drawColor, lightMapMultiplier},
-                RenderVertex{{drawRect.xMax(), drawRect.yMin()}, {quadSub.xMax(), quadSub.yMin()}, drawColor, lightMapMultiplier},
-                RenderVertex{drawRect.max(), quadSub.max(), drawColor, lightMapMultiplier},
-                RenderVertex{{drawRect.xMin(), drawRect.yMax()}, {quadSub.xMin(), quadSub.yMax()}, drawColor, lightMapMultiplier});
+            RectF drawRect = RectF::withSize(quadAnchor, quadSub.size() * pixelRatio);
+            if (drawRect.xMax() <= 0.0f || drawRect.xMin() >= screenSize[0] || drawRect.yMax() <= 0.0f || drawRect.yMin() >= screenSize[1])
+              continue;
+
+            // The last texture of a layer is drawn on top of the others, so where it is fully opaque the
+            // whole layer hides everything below it, whatever the other textures of the layer draw.
+            if (m_parallaxTrim && textureIndex + 1 == layer.textures.size() && drawColor[3] == 255) {
+              auto& trim = trims[textureIndex];
+              if (!trim.opaqueResolved) {
+                trim.opaque = parallaxOpaque(withDirectives, texture->size());
+                trim.opaqueResolved = true;
+              }
+              if (trim.opaque && !trim.opaque->empty) {
+                RectF opaqueRect = trim.opaque->rect;
+                opaqueRect.limit(quadSub);
+                if (!opaqueRect.isEmpty()) {
+                  float x0 = anchorPoint[0] + (opaqueRect.xMin() - subImage.min()[0]) * pixelRatio;
+                  float x1 = anchorPoint[0] + (opaqueRect.xMax() - subImage.min()[0]) * pixelRatio;
+                  float y0 = anchorPoint[1] + (opaqueRect.yMin() - subImage.min()[1]) * pixelRatio;
+                  float y1 = anchorPoint[1] + (opaqueRect.yMax() - subImage.min()[1]) * pixelRatio;
+                  // Pixels whose centers lie inside [x0, x1) x [y0, y1), kept 1 pixel away from the edges.
+                  int ix0 = std::max(0, (int)std::ceil(x0 - 0.5f) + 1);
+                  int ix1 = std::min((int)screenSize[0], (int)std::ceil(x1 - 0.5f) - 1);
+                  int iy0 = std::max(0, (int)std::ceil(y0 - 0.5f) + 1);
+                  int iy1 = std::min((int)screenSize[1], (int)std::ceil(y1 - 0.5f) - 1);
+                  if (ix1 > ix0 && iy1 > iy0 && pendingLayer.opaque.size() < 64)
+                    pendingLayer.opaque.append(RectI(ix0, iy0, ix1, iy1));
+                }
+              }
+            }
+            pendingLayer.quads.append(PendingQuad{std::move(texture), drawRect, quadSub, drawColor, lightMapMultiplier});
           }
         }
       }
+    }
+
+    pending.append(std::move(pendingLayer));
+  }
+
+  // Clip every quad against the opaque screen areas of the layers above it, so hidden pixels are
+  // not shaded or blended at all. Then draw the layers in the original (back to front) order.
+  constexpr size_t MaxPieces = 32;
+  List<RectI> occluders;
+  for (size_t li = pending.size(); li-- > 0;) {
+    auto& layer = pending[li];
+    for (auto const& quad : layer.quads) {
+      RectF const& screen = quad.screen;
+      int qx0 = std::max(0, (int)std::ceil(screen.xMin() - 0.5f));
+      int qx1 = std::min((int)screenSize[0], (int)std::ceil(screen.xMax() - 0.5f));
+      int qy0 = std::max(0, (int)std::ceil(screen.yMin() - 0.5f));
+      int qy1 = std::min((int)screenSize[1], (int)std::ceil(screen.yMax() - 0.5f));
+      if (qx1 <= qx0 || qy1 <= qy0)
+        continue;
+
+      List<RectI> pieces;
+      pieces.append(RectI(qx0, qy0, qx1, qy1));
+      bool overlapped = false;
+      bool tooManyPieces = false;
+      for (auto const& occ : occluders) {
+        if (occ.xMax() <= qx0 || occ.xMin() >= qx1 || occ.yMax() <= qy0 || occ.yMin() >= qy1)
+          continue;
+        List<RectI> next;
+        for (auto const& r : pieces) {
+          if (occ.xMax() <= r.xMin() || occ.xMin() >= r.xMax() || occ.yMax() <= r.yMin() || occ.yMin() >= r.yMax()) {
+            next.append(r);
+            continue;
+          }
+          overlapped = true;
+          if (occ.xMin() > r.xMin())
+            next.append(RectI(r.xMin(), r.yMin(), occ.xMin(), r.yMax()));
+          if (occ.xMax() < r.xMax())
+            next.append(RectI(occ.xMax(), r.yMin(), r.xMax(), r.yMax()));
+          int bx0 = std::max(r.xMin(), occ.xMin());
+          int bx1 = std::min(r.xMax(), occ.xMax());
+          if (bx1 > bx0) {
+            if (occ.yMin() > r.yMin())
+              next.append(RectI(bx0, r.yMin(), bx1, occ.yMin()));
+            if (occ.yMax() < r.yMax())
+              next.append(RectI(bx0, occ.yMax(), bx1, r.yMax()));
+          }
+        }
+        pieces = std::move(next);
+        if (pieces.size() > MaxPieces) {
+          tooManyPieces = true;
+          break;
+        }
+      }
+
+      if (!overlapped || tooManyPieces) {
+        layer.visible.append(quad);
+        continue;
+      }
+
+      double invPixelRatio = 1.0 / (double)camera.pixelRatio();
+      for (auto const& r : pieces) {
+        if (r.xMax() <= r.xMin() || r.yMax() <= r.yMin())
+          continue;
+        double u0 = (double)quad.uv.min()[0] + ((double)r.xMin() - (double)screen.min()[0]) * invPixelRatio;
+        double u1 = (double)quad.uv.min()[0] + ((double)r.xMax() - (double)screen.min()[0]) * invPixelRatio;
+        double v0 = (double)quad.uv.min()[1] + ((double)r.yMin() - (double)screen.min()[1]) * invPixelRatio;
+        double v1 = (double)quad.uv.min()[1] + ((double)r.yMax() - (double)screen.min()[1]) * invPixelRatio;
+        layer.visible.append(PendingQuad{quad.texture,
+            RectF((float)r.xMin(), (float)r.yMin(), (float)r.xMax(), (float)r.yMax()),
+            RectF(Vec2F((float)u0, (float)v0), Vec2F((float)u1, (float)v1)),
+            quad.color,
+            quad.lightMapMultiplier});
+      }
+    }
+    for (auto const& occ : layer.opaque) {
+      if (occluders.size() >= 256)
+        break;
+      occluders.append(occ);
+    }
+  }
+
+  for (auto& layer : pending) {
+    if (gpuTimers)
+      m_renderer->gpuTimerMark(layer.timerName);
+    for (auto& quad : layer.visible) {
+      primitives.emplace_back(std::in_place_type_t<RenderQuad>(), std::move(quad.texture),
+          RenderVertex{quad.screen.min(), quad.uv.min(), quad.color, quad.lightMapMultiplier},
+          RenderVertex{{quad.screen.xMax(), quad.screen.yMin()}, {quad.uv.xMax(), quad.uv.yMin()}, quad.color, quad.lightMapMultiplier},
+          RenderVertex{quad.screen.max(), quad.uv.max(), quad.color, quad.lightMapMultiplier},
+          RenderVertex{{quad.screen.xMin(), quad.screen.yMax()}, {quad.uv.xMin(), quad.uv.yMax()}, quad.color, quad.lightMapMultiplier});
     }
   }
 

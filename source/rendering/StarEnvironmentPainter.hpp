@@ -72,6 +72,14 @@ private:
   };
   Maybe<ParallaxBounds> parallaxBounds(AssetPath const& path, Vec2U textureSize);
 
+  // Largest rectangle of fully opaque texels of a parallax image, with a 1 texel margin for
+  // filtering, in texels. Cached per image path.
+  struct ParallaxOpaque {
+    bool empty = true;
+    RectF rect;
+  };
+  Maybe<ParallaxOpaque> parallaxOpaque(AssetPath const& path, Vec2U textureSize);
+
   uint64_t starsHash(SkyRenderData const& sky, Vec2F const& viewSize) const;
   void setupStars(SkyRenderData const& sky);
 
@@ -81,6 +89,7 @@ private:
   double m_timer;
   bool m_parallaxTrim = true;
   HashMap<AssetPath, Maybe<ParallaxBounds>> m_parallaxBounds;
+  HashMap<AssetPath, Maybe<ParallaxOpaque>> m_parallaxOpaque;
   TrackerListenerPtr m_reloadTracker;
   PerlinF m_rayPerlin;
 
