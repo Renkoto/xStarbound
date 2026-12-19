@@ -182,6 +182,10 @@ public:
   virtual void setGpuTimersEnabled(bool enabled) { _unused(enabled); }
 
   virtual void setFrameBufferHdr(String const& frameBufferId, bool hdr) { _unused(frameBufferId); _unused(hdr); }
+
+  // Overrides the effect blend mode for the next flush() only, so one fully opaque layer can be
+  // drawn without reading the destination. Pass an empty Maybe to go back to the effect blend mode.
+  virtual void setBlendModeOverride(Maybe<BlendMode> const& mode) { _unused(mode); }
   virtual Vec2U currentFrameBufferSize() const = 0;
   virtual String currentEffectName() const = 0;
 

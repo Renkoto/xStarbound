@@ -229,6 +229,11 @@ void OpenGl20Renderer::applyBlendMode(BlendMode mode) {
   }
 }
 
+void OpenGl20Renderer::setBlendModeOverride(Maybe<BlendMode> const& mode) {
+  flushImmediatePrimitives();
+  m_blendModeOverride = mode;
+}
+
 OpenGl20Renderer::GlFrameBuffer::GlFrameBuffer(Json const& fbConfig) : config(fbConfig) {
   clear = config.getBool("clear", true);
 
@@ -971,6 +976,7 @@ bool OpenGl20Renderer::switchEffectConfig(String const& name) {
   }
 
   applyBlendMode(effect.blendMode);
+  m_blendModeOverride = {};
 
   glUseProgram(m_program = effect.program);
   setupGlUniforms(effect);
@@ -1561,6 +1567,9 @@ auto OpenGl20Renderer::createGlRenderBuffer() -> shared_ptr<GlRenderBuffer> {
 }
 
 void OpenGl20Renderer::renderGlBuffer(GlRenderBuffer const& renderBuffer, Mat3F const& transformation) {
+  bool overriddenBlend = (bool)m_blendModeOverride;
+  if (overriddenBlend)
+    applyBlendMode(*m_blendModeOverride);
   for (auto const& vb : renderBuffer.vertexBuffers) {
     if (m_vertexTransformUniform != -1)
       glUniformMatrix3fv(m_vertexTransformUniform, 1, GL_TRUE, transformation.ptr());
@@ -1614,6 +1623,9 @@ void OpenGl20Renderer::renderGlBuffer(GlRenderBuffer const& renderBuffer, Mat3F 
     if (m_colorAttribute != -1) glDisableVertexAttribArray(m_colorAttribute);
     if (m_param1Attribute != -1) glDisableVertexAttribArray(m_param1Attribute);
   }
+
+  if (overriddenBlend && m_currentEffect)
+    applyBlendMode(m_currentEffect->blendMode);
 }
 
 //Assumes the passed effect program is currently in use.
