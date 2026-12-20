@@ -104,8 +104,9 @@ void EnvironmentPainter::update(float dt) {
   m_timer = std::fmod(m_timer, Constants::pi * 100000.0);
 }
 
-void EnvironmentPainter::setDebrisHalfRes(bool enabled) {
+void EnvironmentPainter::setDebrisHalfRes(bool enabled, float minRatio) {
   m_debrisHalfRes = enabled;
+  m_debrisHalfResMinRatio = minRatio;
 }
 
 void EnvironmentPainter::setDebugStats(bool enabled) {
@@ -399,12 +400,12 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
     Mat3F rotMatrix = Mat3F::rotation(sky.starRotation, viewCenter);
 
     // The debris is a pile of large, soft, overlapping sprites, which costs a lot of fill rate. When the
-    // game is zoomed in (the sprites are magnified anyway), draw it into a half resolution buffer and
+    // sprites are magnified on screen (view ratio above the configured minimum), draw it into a half resolution buffer and
     // blend that over the world in one pass. The result is the same blend, just at the texture's own resolution.
     String previousEffect = m_renderer->currentEffectName();
-    bool halfRes = m_debrisHalfRes && viewPixelRatio >= 2.0f
+    bool halfRes = m_debrisHalfRes && viewPixelRatio >= m_debrisHalfResMinRatio
         && m_renderer->switchEffectConfig("debris_composite") && m_renderer->switchEffectConfig("debris");
-    if (!halfRes && m_debrisHalfRes && viewPixelRatio >= 2.0f && m_renderer->currentEffectName() != previousEffect)
+    if (!halfRes && m_debrisHalfRes && viewPixelRatio >= m_debrisHalfResMinRatio && m_renderer->currentEffectName() != previousEffect)
       m_renderer->switchEffectConfig(previousEffect);
 
     float pixelRatio = halfRes ? viewPixelRatio * 0.5f : viewPixelRatio;
