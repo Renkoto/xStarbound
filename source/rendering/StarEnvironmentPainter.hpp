@@ -36,7 +36,7 @@ public:
   void setParallaxTrim(bool trim);
   void setDebugStats(bool enabled);
   void setDebrisHalfRes(bool enabled, float minRatio, bool quarterEnabled = false, float quarterMinRatio = 1.0f,
-      bool eighthEnabled = false, float eighthMinRatio = 2.0f);
+      bool eighthEnabled = false, float eighthMinRatio = 1.0f);
 
 private:
   static float const SunriseTime;
@@ -108,7 +108,7 @@ private:
   bool m_debrisQuarterRes = false;
   float m_debrisQuarterResMinRatio = 2.0f;
   bool m_debrisEighthRes = false;
-  float m_debrisEighthResMinRatio = 2.0f;
+  float m_debrisEighthResMinRatio = 1.0f;
   HashMap<AssetPath, Maybe<ParallaxBounds>> m_parallaxBounds;
   HashMap<String, DebrisCells> m_debrisCells;
   HashMap<AssetPath, Maybe<ParallaxOpaque>> m_parallaxOpaque;
