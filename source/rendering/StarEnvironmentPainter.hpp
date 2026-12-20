@@ -80,11 +80,11 @@ private:
   DebrisCells debrisCells(String const& image, Vec2U textureSize);
   void checkReloaded();
 
-  // Largest rectangle of fully opaque texels of a parallax image, with a 1 texel margin for
+  // Rectangles of fully opaque texels of a parallax image, each with a 1 texel margin for
   // filtering, in texels. Cached per image path.
   struct ParallaxOpaque {
     bool empty = true;
-    RectF rect;
+    List<RectF> rects;
   };
   Maybe<ParallaxOpaque> parallaxOpaque(AssetPath const& path, Vec2U textureSize);
 

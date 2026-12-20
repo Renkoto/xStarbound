@@ -1,4 +1,5 @@
 #include "StarEnvironmentPainter.hpp"
+#include <algorithm>
 #include "StarJsonExtra.hpp"
 #include "StarLexicalCast.hpp"
 #include "StarLogging.hpp"
@@ -287,44 +288,72 @@ Maybe<EnvironmentPainter::ParallaxOpaque> EnvironmentPainter::parallaxOpaque(Ass
 
   ParallaxOpaque result;
   if (image->pixelFormat() == PixelFormat::RGBA32 || image->pixelFormat() == PixelFormat::BGRA32) {
+    unsigned const cell = 8;
     unsigned width = image->width(), height = image->height();
+    unsigned cols = (width + cell - 1) / cell, rows = (height + cell - 1) / cell;
+    List<uint8_t> opaque((size_t)cols * rows, 1);
     uint8_t const* data = image->data();
-    List<unsigned> heights(width, 0);
-    List<unsigned> stack;
-    unsigned bestArea = 0, bestX0 = 0, bestX1 = 0, bestY0 = 0, bestY1 = 0;
-
-    // Largest rectangle of texels with full alpha, one row at a time (largest rectangle in a histogram).
     for (unsigned y = 0; y < height; ++y) {
       uint8_t const* row = data + (size_t)y * width * 4;
+      size_t rowBase = (size_t)(y / cell) * cols;
       for (unsigned x = 0; x < width; ++x)
-        heights[x] = row[x * 4 + 3] == 255 ? heights[x] + 1 : 0;
-
-      stack.clear();
-      for (unsigned x = 0; x <= width; ++x) {
-        unsigned h = x < width ? heights[x] : 0;
-        while (!stack.empty() && heights[stack.last()] >= h) {
-          unsigned hh = heights[stack.last()];
-          stack.removeLast();
-          if (hh > 0) {
-            unsigned startX = stack.empty() ? 0 : stack.last() + 1;
-            unsigned area = hh * (x - startX);
-            if (area > bestArea) {
-              bestArea = area;
-              bestX0 = startX;
-              bestX1 = x;
-              bestY0 = y + 1 - hh;
-              bestY1 = y + 1;
-            }
-          }
-        }
-        stack.append(x);
-      }
+        if (row[x * 4 + 3] != 255)
+          opaque[rowBase + x / cell] = 0;
     }
 
-    // Leave a 1 texel margin so bilinear filtering never blends with a transparent neighbour.
-    if (bestArea > 0 && bestX1 > bestX0 + 2 && bestY1 > bestY0 + 2) {
-      result.empty = false;
-      result.rect = RectF(Vec2F((float)(bestX0 + 1), (float)(bestY0 + 1)), Vec2F((float)(bestX1 - 1), (float)(bestY1 - 1)));
+    // Merge the opaque cells into rectangles: horizontal runs first, then identical runs on consecutive cell rows.
+    struct Run { unsigned x0, x1, y0, y1; };
+    List<Run> open, finished;
+    for (unsigned cy = 0; cy < rows; ++cy) {
+      List<Run> current;
+      for (unsigned cx = 0; cx < cols;) {
+        if (!opaque[(size_t)cy * cols + cx]) { ++cx; continue; }
+        unsigned start = cx;
+        while (cx < cols && opaque[(size_t)cy * cols + cx]) ++cx;
+        current.append({start, cx, cy, cy + 1});
+      }
+      List<Run> nextOpen;
+      for (auto const& run : current) {
+        bool merged = false;
+        for (auto& o : open) {
+          if (o.x0 == run.x0 && o.x1 == run.x1 && o.y1 == cy) {
+            o.y1 = cy + 1;
+            nextOpen.append(o);
+            o.x0 = o.x1 = 0; // consumed
+            merged = true;
+            break;
+          }
+        }
+        if (!merged)
+          nextOpen.append(run);
+      }
+      for (auto const& o : open)
+        if (o.x1 != 0)
+          finished.append(o);
+      open = std::move(nextOpen);
+    }
+    for (auto const& o : open)
+      finished.append(o);
+
+    // Keep the largest rectangles; a few big ones save more fill than many tiny ones cost to test.
+    constexpr size_t MaxRects = 16;
+    if (finished.size() > MaxRects) {
+      std::partial_sort(finished.begin(), finished.begin() + MaxRects, finished.end(),
+          [](Run const& a, Run const& b) {
+            return (uint64_t)(a.x1 - a.x0) * (a.y1 - a.y0) > (uint64_t)(b.x1 - b.x0) * (b.y1 - b.y0);
+          });
+      finished.resize(MaxRects);
+    }
+    for (auto const& run : finished) {
+      // Leave a 1 texel margin so bilinear filtering never blends with a transparent neighbour.
+      float x0 = (float)run.x0 * cell + 1.0f;
+      float x1 = (float)std::min(width, run.x1 * cell) - 1.0f;
+      float y0 = (float)run.y0 * cell + 1.0f;
+      float y1 = (float)std::min(height, run.y1 * cell) - 1.0f;
+      if (x1 > x0 && y1 > y0) {
+        result.empty = false;
+        result.rects.append(RectF(Vec2F(x0, y0), Vec2F(x1, y1)));
+      }
     }
   }
 
@@ -825,9 +854,11 @@ void EnvironmentPainter::renderParallaxLayers(
                 trim.opaqueResolved = true;
               }
               if (trim.opaque && !trim.opaque->empty) {
-                RectF opaqueRect = trim.opaque->rect;
-                opaqueRect.limit(quadSub);
-                if (!opaqueRect.isEmpty()) {
+                for (RectF const& texRect : trim.opaque->rects) {
+                  RectF opaqueRect = texRect;
+                  opaqueRect.limit(quadSub);
+                  if (opaqueRect.isEmpty())
+                    continue;
                   float x0 = anchorPoint[0] + (opaqueRect.xMin() - subImage.min()[0]) * pixelRatio;
                   float x1 = anchorPoint[0] + (opaqueRect.xMax() - subImage.min()[0]) * pixelRatio;
                   float y0 = anchorPoint[1] + (opaqueRect.yMin() - subImage.min()[1]) * pixelRatio;
