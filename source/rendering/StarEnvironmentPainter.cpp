@@ -137,11 +137,15 @@ EnvironmentPainter::DebrisCells EnvironmentPainter::debrisCells(String const& im
     List<uint8_t> used(cols * rows, 0);
     uint8_t const* data = image->data();
     size_t usedCount = 0;
+    size_t nonzeroTexels = 0, opaqueTexels = 0;
     for (unsigned y = 0; y < height; ++y) {
       uint8_t const* row = data + (size_t)y * width * 4;
       for (unsigned x = 0; x < width; ++x) {
         if (row[x * 4 + 3] == 0)
           continue;
+        ++nonzeroTexels;
+        if (row[x * 4 + 3] == 255)
+          ++opaqueTexels;
         // Mark the cell of this texel and any neighbour cell within the filtering margin.
         unsigned cx0 = (x >= margin ? x - margin : 0) / cell, cx1 = std::min(width - 1, x + margin) / cell;
         unsigned cy0 = (y >= margin ? y - margin : 0) / cell, cy1 = std::min(height - 1, y + margin) / cell;
@@ -153,6 +157,11 @@ EnvironmentPainter::DebrisCells EnvironmentPainter::debrisCells(String const& im
             }
       }
     }
+
+    if (m_debugStats)
+      Logger::info("Debris image '{}': {}x{}, {:.1f}% non-transparent, {:.1f}% fully opaque, {:.1f}% of 16px cells in use",
+          imageName, width, height, 100.0 * nonzeroTexels / ((double)width * height),
+          100.0 * opaqueTexels / ((double)width * height), 100.0 * usedCount / ((double)cols * rows));
 
     if (usedCount == 0) {
       result = make_shared<List<RectF> const>();
@@ -385,6 +394,10 @@ void EnvironmentPainter::renderDebrisFields(float pixelRatio, Vec2F const& scree
 
     Mat3F rotMatrix = Mat3F::rotation(sky.starRotation, viewCenter);
 
+    // Split the debris GPU timer into CPU-side preparation and the actual draw.
+    if (m_debugStats)
+      m_renderer->gpuTimerMark("debrisBuild");
+
     JsonArray debrisFields = sky.settings.queryArray("spaceDebrisFields");
     for (size_t i = 0; i < debrisFields.size(); ++i) {
       Json debrisField = debrisFields[i];
@@ -473,6 +486,12 @@ void EnvironmentPainter::renderDebrisFields(float pixelRatio, Vec2F const& scree
           if (maxX < 0 || minX > screenSize[0] || maxY < 0 || minY > screenSize[1])
             continue;
           m_debrisStatArea += (double)(cell.width() * cell.height()) * pixelRatio * pixelRatio;
+          if (m_debugStats) {
+            float vw = std::min(maxX, screenSize[0]) - std::max(minX, 0.0f);
+            float vh = std::min(maxY, screenSize[1]) - std::max(minY, 0.0f);
+            if (vw > 0 && vh > 0)
+              m_debrisStatVisible += (double)vw * vh;
+          }
           m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), info.texture,
               p0, Vec2F(cell.xMin(), cell.yMin()),
               p1, Vec2F(cell.xMax(), cell.yMin()),
@@ -483,15 +502,19 @@ void EnvironmentPainter::renderDebrisFields(float pixelRatio, Vec2F const& scree
       }
     }
 
+    if (m_debugStats)
+      m_renderer->gpuTimerMark("debrisDraw");
     m_renderer->flush();
 
     if (m_debugStats && ++m_debrisStatFrames >= 300) {
-      Logger::info("Debris stats (average per frame over 300 frames): {} generated, {} drawn, {:.2f} screens of sprite area",
-          m_debrisStatGenerated / 300, m_debrisStatDrawn / 300, m_debrisStatArea / 300 / (double)(screenSize[0] * screenSize[1]));
+      double screenArea = (double)(screenSize[0] * screenSize[1]);
+      Logger::info("Debris stats (average per frame over 300 frames): {} generated, {} drawn, {:.2f} screens of sprite area, {:.2f} screens of it on screen",
+          m_debrisStatGenerated / 300, m_debrisStatDrawn / 300, m_debrisStatArea / 300 / screenArea, m_debrisStatVisible / 300 / screenArea);
       m_debrisStatFrames = 0;
       m_debrisStatGenerated = 0;
       m_debrisStatDrawn = 0;
       m_debrisStatArea = 0;
+      m_debrisStatVisible = 0;
     }
   }
 }

@@ -100,6 +100,7 @@ private:
   size_t m_debrisStatGenerated = 0;
   size_t m_debrisStatDrawn = 0;
   double m_debrisStatArea = 0;
+  double m_debrisStatVisible = 0;
   HashMap<AssetPath, Maybe<ParallaxBounds>> m_parallaxBounds;
   HashMap<String, DebrisCells> m_debrisCells;
   HashMap<AssetPath, Maybe<ParallaxOpaque>> m_parallaxOpaque;
