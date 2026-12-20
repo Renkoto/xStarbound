@@ -515,6 +515,9 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
     float pixelRatio = viewPixelRatio / (float)resolutionDiv;
     Vec2F screenSize = smallBuffer ? Vec2F(m_renderer->currentFrameBufferSize()) : viewScreenSize;
 
+    if (m_debugStats)
+      m_renderer->gpuTimerMark("debrisSprites");
+
     JsonArray debrisFields = sky.settings.queryArray("spaceDebrisFields");
     for (size_t i = 0; i < debrisFields.size(); ++i) {
       Json debrisField = debrisFields[i];
@@ -614,6 +617,9 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
     }
 
     m_renderer->flush();
+
+    if (m_debugStats)
+      m_renderer->gpuTimerMark("debrisComposite");
 
     if (smallBuffer) {
       if (m_renderer->switchEffectConfig(compositeEffect)) {
@@ -801,11 +807,16 @@ void EnvironmentPainter::renderParallaxLayers(
   List<PendingLayer> pending;
   Vec2F screenSize = Vec2F(camera.screenSize());
 
+  double parallaxFrameArea = 0;
+  size_t parallaxFrameQuads = 0;
+  size_t parallaxFrameLayers = 0;
+
   size_t layerIndex = 0;
   for (auto& layer : layers) {
     ++layerIndex;
     if (layer.alpha == 0)
       continue;
+    ++parallaxFrameLayers;
 
     PendingLayer pendingLayer;
     if (gpuTimers)
@@ -1073,11 +1084,28 @@ void EnvironmentPainter::renderParallaxLayers(
     if (gpuTimers)
       m_renderer->gpuTimerMark(layer.timerName);
     for (auto& quad : layer.visible) {
+      parallaxFrameQuads++;
+      parallaxFrameArea += (double)(quad.screen.xMax() - quad.screen.xMin()) * (double)(quad.screen.yMax() - quad.screen.yMin());
       primitives.emplace_back(std::in_place_type_t<RenderQuad>(), std::move(quad.texture),
           RenderVertex{quad.screen.min(), quad.uv.min(), quad.color, quad.lightMapMultiplier},
           RenderVertex{{quad.screen.xMax(), quad.screen.yMin()}, {quad.uv.xMax(), quad.uv.yMin()}, quad.color, quad.lightMapMultiplier},
           RenderVertex{quad.screen.max(), quad.uv.max(), quad.color, quad.lightMapMultiplier},
           RenderVertex{{quad.screen.xMin(), quad.screen.yMax()}, {quad.uv.xMin(), quad.uv.yMax()}, quad.color, quad.lightMapMultiplier});
+    }
+  }
+
+  if (m_debugStats) {
+    m_parallaxStatArea += parallaxFrameArea;
+    m_parallaxStatQuads += parallaxFrameQuads;
+    m_parallaxStatLayers += parallaxFrameLayers;
+    if (++m_parallaxStatFrames >= 300) {
+      double screenArea = (double)(screenSize[0] * screenSize[1]);
+      Logger::info("Parallax stats (average per frame over 300 frames): {:.2f} screens of area, {} quads, {} layers",
+          m_parallaxStatArea / 300.0 / screenArea, m_parallaxStatQuads / 300, m_parallaxStatLayers / 300);
+      m_parallaxStatFrames = 0;
+      m_parallaxStatArea = 0;
+      m_parallaxStatQuads = 0;
+      m_parallaxStatLayers = 0;
     }
   }
 

@@ -104,6 +104,11 @@ private:
   size_t m_debrisStatGenerated = 0;
   size_t m_debrisStatDrawn = 0;
   double m_debrisStatArea = 0;
+
+  size_t m_parallaxStatFrames = 0;
+  double m_parallaxStatArea = 0;
+  size_t m_parallaxStatQuads = 0;
+  size_t m_parallaxStatLayers = 0;
   bool m_debrisHalfRes = false;
   float m_debrisHalfResMinRatio = 1.0f;
   bool m_debrisQuarterRes = false;
