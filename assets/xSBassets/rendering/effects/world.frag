@@ -13,6 +13,8 @@ uniform vec2 lightMapSize;
 uniform sampler2D lightMap;
 uniform sampler2D tileLightMap;
 uniform float lightMapMultiplier;
+// xStarbound: one hardware-bilinear tap instead of a four-tap bicubic lookup for the classic light map.
+uniform bool fastLightMap;
 
 // xStarbound: Custom scriptable shader parameters.
 uniform vec3 param1;
@@ -119,14 +121,14 @@ vec4 bicubicSample(sampler2D tex, vec2 texcoord, vec2 texscale) {
 }
 
 vec3 sampleClassicLightMap(vec2 texcoord, vec2 texscale) {
-  vec4 a = bicubicSample(lightMap, texcoord, texscale);
+  vec4 a = fastLightMap ? texture(lightMap, texcoord * texscale) : bicubicSample(lightMap, texcoord, texscale);
 
   // The tile light map is only filled in by tile placement previews; otherwise it's a 1x1 empty
-  // texture, so skip its four extra taps.
+  // texture, so skip its extra taps.
   if (textureSize(tileLightMap, 0).x <= 1)
     return a.rgb;
 
-  vec4 b = bicubicSample(tileLightMap, texcoord, texscale);
+  vec4 b = fastLightMap ? texture(tileLightMap, texcoord * texscale) : bicubicSample(tileLightMap, texcoord, texscale);
   if (b.a <= 0.0)
     return a.rgb;
 
