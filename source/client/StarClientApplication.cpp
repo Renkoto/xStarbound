@@ -794,9 +794,9 @@ void ClientApplication::renderReload() {
   renderer->loadConfig(rendererConfig);
 
   loadEffectConfig("world");
-  // Used to draw the space debris at half resolution (EnvironmentPainter). If these fail to load the
-  // debris is simply drawn at full resolution.
-  for (auto const& name : {"debris", "debris_composite"}) {
+  // Used to draw the space debris at reduced resolution (EnvironmentPainter). If these fail to load
+  // the debris simply falls back to a higher resolution.
+  for (auto const& name : {"debris_quarter", "debris_quarter_composite", "debris", "debris_composite"}) {
     try {
       loadEffectConfig(name);
     } catch (StarException const& e) {
