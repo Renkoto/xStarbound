@@ -105,11 +105,14 @@ void EnvironmentPainter::update(float dt) {
   m_timer = std::fmod(m_timer, Constants::pi * 100000.0);
 }
 
-void EnvironmentPainter::setDebrisHalfRes(bool enabled, float minRatio, bool quarterEnabled, float quarterMinRatio) {
+void EnvironmentPainter::setDebrisHalfRes(bool enabled, float minRatio, bool quarterEnabled, float quarterMinRatio,
+    bool eighthEnabled, float eighthMinRatio) {
   m_debrisHalfRes = enabled;
   m_debrisHalfResMinRatio = minRatio;
   m_debrisQuarterRes = quarterEnabled;
   m_debrisQuarterResMinRatio = quarterMinRatio;
+  m_debrisEighthRes = eighthEnabled;
+  m_debrisEighthResMinRatio = eighthMinRatio;
 }
 
 void EnvironmentPainter::setDebugStats(bool enabled) {
@@ -448,9 +451,11 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
       compositeEffect = composite;
       return true;
     };
-    bool quarterRes = m_debrisHalfRes && m_debrisQuarterRes && viewPixelRatio >= m_debrisQuarterResMinRatio
+    bool eighthRes = m_debrisHalfRes && m_debrisEighthRes && viewPixelRatio >= m_debrisEighthResMinRatio
+        && tryResolution(8, "debris_eighth", "debris_eighth_composite");
+    bool quarterRes = !eighthRes && m_debrisHalfRes && m_debrisQuarterRes && viewPixelRatio >= m_debrisQuarterResMinRatio
         && tryResolution(4, "debris_quarter", "debris_quarter_composite");
-    if (!quarterRes && m_debrisHalfRes && viewPixelRatio >= m_debrisHalfResMinRatio)
+    if (!eighthRes && !quarterRes && m_debrisHalfRes && viewPixelRatio >= m_debrisHalfResMinRatio)
       tryResolution(2, "debris", "debris_composite");
     bool smallBuffer = resolutionDiv > 1;
 
@@ -575,7 +580,7 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
       double screenArea = (double)(screenSize[0] * screenSize[1]);
       Logger::info("Debris stats (average per frame over 300 frames): {} generated, {} drawn, {:.2f} screens of sprite area, {}",
           m_debrisStatGenerated / 300, m_debrisStatDrawn / 300, m_debrisStatArea / 300 / screenArea,
-          resolutionDiv == 4 ? "quarter resolution" : resolutionDiv == 2 ? "half resolution" : "full resolution");
+          resolutionDiv == 8 ? "eighth resolution" : resolutionDiv == 4 ? "quarter resolution" : resolutionDiv == 2 ? "half resolution" : "full resolution");
       m_debrisStatFrames = 0;
       m_debrisStatGenerated = 0;
       m_debrisStatDrawn = 0;

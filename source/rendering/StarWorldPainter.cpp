@@ -426,13 +426,16 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   }
   m_previousCameraCenter = m_camera.centerWorldPosition();
 
-  // Debris is drawn at reduced resolution when zoomed in. Quarter resolution is the default for any
-  // zoomed-in view ratio; raise debrisQuarterResMinRatio to 2.0 to use it only at 1080p-like ratios.
-  // Not used with xShade, which has its own pipeline.
+  // Debris is drawn at reduced resolution when zoomed in. Eighth resolution is the default from a view
+  // ratio of 2.0 (720p at zoom 2 is about 2.6); quarter resolution covers lower zoomed-in ratios. Set
+  // debrisEighthRes to false to stop at quarter resolution, or raise the MinRatio keys to require
+  // more zoom. Not used with xShade, which has its own pipeline.
   m_environmentPainter->setDebrisHalfRes(!fancyLighting && configuration->get("debrisHalfRes").optBool().value(true),
       configuration->get("debrisHalfResMinRatio").optFloat().value(1.0f),
       configuration->get("debrisQuarterRes").optBool().value(true),
-      configuration->get("debrisQuarterResMinRatio").optFloat().value(1.0f));
+      configuration->get("debrisQuarterResMinRatio").optFloat().value(1.0f),
+      configuration->get("debrisEighthRes").optBool().value(true),
+      configuration->get("debrisEighthResMinRatio").optFloat().value(2.0f));
   m_environmentPainter->setDebugStats(configuration->get("gpuTimers").optBool().value(false));
   m_environmentPainter->setParallaxTrim(configuration->get("parallaxTrim").optBool().value(true));
   gpuMark("parallax");
