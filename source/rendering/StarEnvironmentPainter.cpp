@@ -480,6 +480,11 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
     return;
 
   if (sky.type == SkyType::Orbital || sky.type == SkyType::Warp) {
+    // Close the aggregate "debris" timer right away so it reads zero instead of the pre-draw setup time;
+    // the debrisSprites/composite sub-timers below cover the real work, matching the parallax pattern.
+    if (m_debugStats)
+      m_renderer->gpuTimerMark("debrisSprites");
+
     Vec2F viewSize = viewScreenSize / viewPixelRatio;
     Vec2F viewCenter = viewSize / 2;
     Vec2D viewMin = Vec2D(sky.starOffset - viewCenter);
@@ -514,9 +519,6 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
 
     float pixelRatio = viewPixelRatio / (float)resolutionDiv;
     Vec2F screenSize = smallBuffer ? Vec2F(m_renderer->currentFrameBufferSize()) : viewScreenSize;
-
-    if (m_debugStats)
-      m_renderer->gpuTimerMark("debrisSprites");
 
     JsonArray debrisFields = sky.settings.queryArray("spaceDebrisFields");
     for (size_t i = 0; i < debrisFields.size(); ++i) {
@@ -804,6 +806,10 @@ void EnvironmentPainter::renderParallaxLayers(
     List<RectI> opaque; // Screen rects (xMin..xMax, yMin..yMax, exclusive) that are fully opaque.
     String timerName;
   };
+  // Nothing to draw when tiles cover the whole screen: every parallax pixel would be hidden.
+  if (visibleScreenRects && visibleScreenRects->empty())
+    return;
+
   List<PendingLayer> pending;
   Vec2F screenSize = Vec2F(camera.screenSize());
 
@@ -1117,6 +1123,10 @@ void EnvironmentPainter::cleanup(int64_t textureTimeout) {
 }
 
 void EnvironmentPainter::drawRays(float pixelRatio, SkyRenderData const& sky, Vec2F start, float length, double time, float alpha, Vec2F const& screenSize, List<RectI> const* visibleScreenRects) {
+  // No rays to draw when the sun's contribution is zero; skip the per-ray loop entirely.
+  if (alpha <= 0.0f)
+    return;
+
   // All magic constants are either 2PI or arbritrary to allow the Perlin to act
   // as a PRNG
   float sectorWidth = 2 * Constants::pi / RayCount; // Radians
@@ -1213,6 +1223,9 @@ void EnvironmentPainter::drawOrbiter(float pixelRatio, Vec2F const& screenSize, 
 
   if (orbiter.type == SkyOrbiterType::Sun) {
     alpha = sky.dayLevel;
+    // Skip the sun (and its rays) entirely when it contributes nothing.
+    if (alpha <= 0.0f)
+      return;
     drawRays(pixelRatio, sky, position, std::max(screenSize[0], screenSize[1]), m_timer, sky.skyAlpha, screenSize, visibleScreenRects);
   }
 
