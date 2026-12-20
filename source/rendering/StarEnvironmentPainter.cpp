@@ -567,6 +567,8 @@ void EnvironmentPainter::renderPlanetHorizon(float pixelRatio, Vec2F const& scre
   if (planetHorizon.empty())
     return;
 
+  checkReloaded();
+
   // Can't bail sooner, need to queue all textures
   bool allLoaded = true;
   for (auto const& layer : planetHorizon.layers) {
@@ -579,8 +581,32 @@ void EnvironmentPainter::renderPlanetHorizon(float pixelRatio, Vec2F const& scre
 
   float planetPixelRatio = pixelRatio * planetHorizon.scale;
   Vec2F center = planetHorizon.center * pixelRatio;
+  Mat3F rotation = Mat3F::rotation(planetHorizon.rotation, center);
 
   auto& primitives = m_renderer->immediatePrimitives();
+
+  auto appendLayerImage = [&](TexturePtr texture, String const& imagePath, Vec2F base) {
+    Vec2F textureSize(texture->size());
+    RectF uv = RectF::withSize(Vec2F(), textureSize);
+    if (m_parallaxTrim) {
+      auto bounds = parallaxBounds(AssetPath(imagePath), texture->size());
+      if (bounds) {
+        if (bounds->empty)
+          return;
+        uv = bounds->rect;
+      }
+    }
+    // Same quad as the full image, cropped to its non-transparent rectangle.
+    Vec2F p0 = rotation.transformVec2(base + Vec2F(uv.min()[0], uv.min()[1]) * planetPixelRatio);
+    Vec2F p1 = rotation.transformVec2(base + Vec2F(uv.max()[0], uv.min()[1]) * planetPixelRatio);
+    Vec2F p2 = rotation.transformVec2(base + Vec2F(uv.max()[0], uv.max()[1]) * planetPixelRatio);
+    Vec2F p3 = rotation.transformVec2(base + Vec2F(uv.min()[0], uv.max()[1]) * planetPixelRatio);
+    primitives.emplace_back(std::in_place_type_t<RenderQuad>(), std::move(texture),
+        p0, Vec2F(uv.min()[0], uv.min()[1]),
+        p1, Vec2F(uv.max()[0], uv.min()[1]),
+        p2, Vec2F(uv.max()[0], uv.max()[1]),
+        p3, Vec2F(uv.min()[0], uv.max()[1]), Vec4B::filled(255), 0.0f);
+  };
 
   for (auto const& layer : planetHorizon.layers) {
     TexturePtr leftTexture = m_textureGroup->loadTexture(layer.first);
@@ -592,25 +618,9 @@ void EnvironmentPainter::renderPlanetHorizon(float pixelRatio, Vec2F const& scre
 
     Vec2F leftLayer = center;
     leftLayer[0] -= leftTextureSize[0] * planetPixelRatio;
-    auto leftRect = RectF::withSize(leftLayer, leftTextureSize * planetPixelRatio);
-    PolyF leftImage = PolyF(leftRect);
-    leftImage.rotate(planetHorizon.rotation, center);
+    appendLayerImage(std::move(leftTexture), layer.first, leftLayer);
 
-    auto rightRect = RectF::withSize(center, rightTextureSize * planetPixelRatio);
-    PolyF rightImage = PolyF(rightRect);
-    rightImage.rotate(planetHorizon.rotation, center);
-
-    primitives.emplace_back(std::in_place_type_t<RenderQuad>(), std::move(leftTexture),
-        leftImage[0], Vec2F(0, 0),
-        leftImage[1], Vec2F(leftTextureSize[0], 0),
-        leftImage[2], Vec2F(leftTextureSize[0], leftTextureSize[1]),
-        leftImage[3], Vec2F(0, leftTextureSize[1]), Vec4B::filled(255), 0.0f);
-
-    primitives.emplace_back(std::in_place_type_t<RenderQuad>(), std::move(rightTexture),
-        rightImage[0], Vec2F(0, 0),
-        rightImage[1], Vec2F(rightTextureSize[0], 0),
-        rightImage[2], Vec2F(rightTextureSize[0], rightTextureSize[1]),
-        rightImage[3], Vec2F(0, rightTextureSize[1]), Vec4B::filled(255), 0.0f);
+    appendLayerImage(std::move(rightTexture), layer.second, center);
   }
 
   m_renderer->flush();
