@@ -1,5 +1,13 @@
 {
   "frameBuffers" : {
+    "debris" : {
+      "sizeMode" : "screen",
+      "sizeDiv" : 2,
+      "format" : "RGBA8",
+      "clearColor" : [0.0, 0.0, 0.0, 0.0],
+      "textureAddressing" : "clamp",
+      "textureFiltering" : "linear"
+    },
     "world" : {
       "format" : "RGBA16F",
       "double" : true,

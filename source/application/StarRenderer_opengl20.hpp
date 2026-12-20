@@ -208,6 +208,7 @@ private:
     bool alpha = false;
     bool hdr = false;
     bool clear = true;
+    Maybe<Vec4F> clearColor;
     bool blitted = false;
     // Set each frame when clear is on; cleared the first time the buffer is used that frame.
     bool needsClear = false;

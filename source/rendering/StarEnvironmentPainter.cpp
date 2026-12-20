@@ -104,6 +104,10 @@ void EnvironmentPainter::update(float dt) {
   m_timer = std::fmod(m_timer, Constants::pi * 100000.0);
 }
 
+void EnvironmentPainter::setDebrisHalfRes(bool enabled) {
+  m_debrisHalfRes = enabled;
+}
+
 void EnvironmentPainter::setDebugStats(bool enabled) {
   m_debugStats = enabled;
 }
@@ -383,20 +387,28 @@ void EnvironmentPainter::renderStars(float pixelRatio, Vec2F const& screenSize, 
   m_renderer->flush();
 }
 
-void EnvironmentPainter::renderDebrisFields(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky) {
+void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& viewScreenSize, SkyRenderData const& sky) {
   if (!sky.settings)
     return;
 
   if (sky.type == SkyType::Orbital || sky.type == SkyType::Warp) {
-    Vec2F viewSize = screenSize / pixelRatio;
+    Vec2F viewSize = viewScreenSize / viewPixelRatio;
     Vec2F viewCenter = viewSize / 2;
     Vec2D viewMin = Vec2D(sky.starOffset - viewCenter);
 
     Mat3F rotMatrix = Mat3F::rotation(sky.starRotation, viewCenter);
 
-    // Split the debris GPU timer into CPU-side preparation and the actual draw.
-    if (m_debugStats)
-      m_renderer->gpuTimerMark("debrisBuild");
+    // The debris is a pile of large, soft, overlapping sprites, which costs a lot of fill rate. When the
+    // game is zoomed in (the sprites are magnified anyway), draw it into a half resolution buffer and
+    // blend that over the world in one pass. The result is the same blend, just at the texture's own resolution.
+    String previousEffect = m_renderer->currentEffectName();
+    bool halfRes = m_debrisHalfRes && viewPixelRatio >= 2.0f
+        && m_renderer->switchEffectConfig("debris_composite") && m_renderer->switchEffectConfig("debris");
+    if (!halfRes && m_debrisHalfRes && viewPixelRatio >= 2.0f && m_renderer->currentEffectName() != previousEffect)
+      m_renderer->switchEffectConfig(previousEffect);
+
+    float pixelRatio = halfRes ? viewPixelRatio * 0.5f : viewPixelRatio;
+    Vec2F screenSize = halfRes ? Vec2F(m_renderer->currentFrameBufferSize()) : viewScreenSize;
 
     JsonArray debrisFields = sky.settings.queryArray("spaceDebrisFields");
     for (size_t i = 0; i < debrisFields.size(); ++i) {
@@ -486,12 +498,6 @@ void EnvironmentPainter::renderDebrisFields(float pixelRatio, Vec2F const& scree
           if (maxX < 0 || minX > screenSize[0] || maxY < 0 || minY > screenSize[1])
             continue;
           m_debrisStatArea += (double)(cell.width() * cell.height()) * pixelRatio * pixelRatio;
-          if (m_debugStats) {
-            float vw = std::min(maxX, screenSize[0]) - std::max(minX, 0.0f);
-            float vh = std::min(maxY, screenSize[1]) - std::max(minY, 0.0f);
-            if (vw > 0 && vh > 0)
-              m_debrisStatVisible += (double)vw * vh;
-          }
           m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), info.texture,
               p0, Vec2F(cell.xMin(), cell.yMin()),
               p1, Vec2F(cell.xMax(), cell.yMin()),
@@ -502,19 +508,30 @@ void EnvironmentPainter::renderDebrisFields(float pixelRatio, Vec2F const& scree
       }
     }
 
-    if (m_debugStats)
-      m_renderer->gpuTimerMark("debrisDraw");
     m_renderer->flush();
+
+    if (halfRes) {
+      if (m_renderer->switchEffectConfig("debris_composite")) {
+        RenderQuad quad(
+            TexturePtr{},
+            RenderVertex{Vec2F(-1.0f, -1.0f), Vec2F(0.0f, 0.0f), Vec4B::filled(255), 0.0f},
+            RenderVertex{Vec2F(1.0f, -1.0f), Vec2F(1.0f, 0.0f), Vec4B::filled(255), 0.0f},
+            RenderVertex{Vec2F(1.0f, 1.0f), Vec2F(1.0f, 1.0f), Vec4B::filled(255), 0.0f},
+            RenderVertex{Vec2F(-1.0f, 1.0f), Vec2F(0.0f, 1.0f), Vec4B::filled(255), 0.0f});
+        m_renderer->render(quad);
+        m_renderer->flush();
+      }
+      m_renderer->switchEffectConfig(previousEffect);
+    }
 
     if (m_debugStats && ++m_debrisStatFrames >= 300) {
       double screenArea = (double)(screenSize[0] * screenSize[1]);
-      Logger::info("Debris stats (average per frame over 300 frames): {} generated, {} drawn, {:.2f} screens of sprite area, {:.2f} screens of it on screen",
-          m_debrisStatGenerated / 300, m_debrisStatDrawn / 300, m_debrisStatArea / 300 / screenArea, m_debrisStatVisible / 300 / screenArea);
+      Logger::info("Debris stats (average per frame over 300 frames): {} generated, {} drawn, {:.2f} screens of sprite area, {}",
+          m_debrisStatGenerated / 300, m_debrisStatDrawn / 300, m_debrisStatArea / 300 / screenArea, halfRes ? "half resolution" : "full resolution");
       m_debrisStatFrames = 0;
       m_debrisStatGenerated = 0;
       m_debrisStatDrawn = 0;
       m_debrisStatArea = 0;
-      m_debrisStatVisible = 0;
     }
   }
 }

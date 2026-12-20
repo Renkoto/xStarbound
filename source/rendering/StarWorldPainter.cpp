@@ -415,6 +415,8 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   }
   m_previousCameraCenter = m_camera.centerWorldPosition();
 
+  // Debris is drawn at half resolution when zoomed in. Not used with xShade, which has its own pipeline.
+  m_environmentPainter->setDebrisHalfRes(!fancyLighting && configuration->get("debrisHalfRes").optBool().value(true));
   m_environmentPainter->setDebugStats(configuration->get("gpuTimers").optBool().value(false));
   m_environmentPainter->setParallaxTrim(configuration->get("parallaxTrim").optBool().value(true));
   gpuMark("parallax");

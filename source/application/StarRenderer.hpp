@@ -47,7 +47,10 @@ enum class BlendMode : uint8_t {
   Additive,
   AdditiveRaw,
   Multiply,
-  Replace
+  Replace,
+  // Accumulates premultiplied colour and coverage into a transparent buffer (see PreMultiplied).
+  AlphaAccumulate,
+  PreMultiplied
 };
 extern EnumMap<BlendMode> const BlendModeNames;
 

@@ -226,6 +226,14 @@ void OpenGl20Renderer::applyBlendMode(BlendMode mode) {
     case BlendMode::Replace:
       glDisable(GL_BLEND);
       break;
+    case BlendMode::AlphaAccumulate:
+      glEnable(GL_BLEND);
+      glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+      break;
+    case BlendMode::PreMultiplied:
+      glEnable(GL_BLEND);
+      glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+      break;
   }
 }
 
@@ -240,6 +248,10 @@ void OpenGl20Renderer::setWorldDirectToScreen(bool direct) {
 
 OpenGl20Renderer::GlFrameBuffer::GlFrameBuffer(Json const& fbConfig) : config(fbConfig) {
   clear = config.getBool("clear", true);
+  if (auto cc = config.optArray("clearColor")) {
+    if (cc->size() == 4)
+      clearColor = Vec4F((*cc)[0].toFloat(), (*cc)[1].toFloat(), (*cc)[2].toFloat(), (*cc)[3].toFloat());
+  }
 
   String sizeModeStr = config.getString("sizeMode", "screen");
   if (sizeModeStr.equalsIgnoreCase("tileGrid"))
@@ -1128,6 +1140,8 @@ void OpenGl20Renderer::ensureGlFrameBufferCleared(GlFrameBuffer& frameBuffer) {
   if (scissor)
     glDisable(GL_SCISSOR_TEST);
 
+  if (frameBuffer.clearColor)
+    glClearColor((*frameBuffer.clearColor)[0], (*frameBuffer.clearColor)[1], (*frameBuffer.clearColor)[2], (*frameBuffer.clearColor)[3]);
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, frameBuffer.drawId());
   glClear(GL_COLOR_BUFFER_BIT);
   if (frameBuffer.hasAlt && frameBuffer.altUsed) {
@@ -1135,6 +1149,8 @@ void OpenGl20Renderer::ensureGlFrameBufferCleared(GlFrameBuffer& frameBuffer) {
     glClear(GL_COLOR_BUFFER_BIT);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, frameBuffer.drawId());
   }
+  if (frameBuffer.clearColor)
+    glClearColor(0.0, 0.0, 0.0, 1.0);
 
   if (scissor)
     glEnable(GL_SCISSOR_TEST);

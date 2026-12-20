@@ -34,6 +34,7 @@ public:
   // Crop parallax quads to the non-transparent part of their images (same picture, less fill).
   void setParallaxTrim(bool trim);
   void setDebugStats(bool enabled);
+  void setDebrisHalfRes(bool enabled);
 
 private:
   static float const SunriseTime;
@@ -100,7 +101,7 @@ private:
   size_t m_debrisStatGenerated = 0;
   size_t m_debrisStatDrawn = 0;
   double m_debrisStatArea = 0;
-  double m_debrisStatVisible = 0;
+  bool m_debrisHalfRes = false;
   HashMap<AssetPath, Maybe<ParallaxBounds>> m_parallaxBounds;
   HashMap<String, DebrisCells> m_debrisCells;
   HashMap<AssetPath, Maybe<ParallaxOpaque>> m_parallaxOpaque;
