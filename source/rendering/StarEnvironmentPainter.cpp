@@ -104,6 +104,10 @@ void EnvironmentPainter::update(float dt) {
   m_timer = std::fmod(m_timer, Constants::pi * 100000.0);
 }
 
+void EnvironmentPainter::setDebugStats(bool enabled) {
+  m_debugStats = enabled;
+}
+
 void EnvironmentPainter::setParallaxTrim(bool trim) {
   m_parallaxTrim = trim;
 }
@@ -291,10 +295,12 @@ void EnvironmentPainter::renderDebrisFields(float pixelRatio, Vec2F const& scree
 
       JsonArray imageOptions = debrisField.query("list").toArray();
       Vec2U biggest = Vec2U();
+      HashMap<String, Vec2F> imageSizes;
       for (Json const& json : imageOptions) {
         TexturePtr texture = m_textureGroup->loadTexture(*json.stringPtr());
         if (!texture) continue;
         biggest = biggest.piecewiseMax(texture->size());
+        imageSizes.insert(*json.stringPtr(), Vec2F(texture->size()));
       }
 
       float screenBuffer = ceil((float)biggest.max() * (float)Constants::sqrt2);
@@ -312,12 +318,37 @@ void EnvironmentPainter::renderDebrisFields(float pixelRatio, Vec2F const& scree
 
       for (auto& debrisItem : debrisItems) {
         Vec2F debrisPosition = rotMatrix.transformVec2(Vec2F(debrisItem.first - debrisPositionOffset));
+
+        // The field is padded by the biggest sprite on every side, so most of the generated
+        // items are far off screen. Skip the ones whose rotated bounds can't reach the screen.
+        auto sizeIt = imageSizes.find(debrisItem.second.first);
+        if (sizeIt == imageSizes.end())
+          continue;
+        Vec2F spriteSize = sizeIt->second * pixelRatio;
+        float radius = spriteSize.magnitude() / 2;
+        Vec2F screenPosition = debrisPosition * pixelRatio;
+        ++m_debrisStatGenerated;
+        if (screenPosition[0] + radius < 0 || screenPosition[0] - radius > screenSize[0]
+            || screenPosition[1] + radius < 0 || screenPosition[1] - radius > screenSize[1])
+          continue;
+        ++m_debrisStatDrawn;
+        m_debrisStatArea += spriteSize[0] * spriteSize[1];
+
         float debrisAngle = fmod(Constants::deg2rad * debrisItem.second.second * sky.epochTime, Constants::pi * 2) + sky.starRotation;
         drawOrbiter(pixelRatio, screenSize, sky, {SkyOrbiterType::SpaceDebris, 1.0f, debrisAngle, debrisItem.second.first, debrisPosition});
       }
     }
 
     m_renderer->flush();
+
+    if (m_debugStats && ++m_debrisStatFrames >= 300) {
+      Logger::info("Debris stats (average per frame over 300 frames): {} generated, {} drawn, {:.2f} screens of sprite area",
+          m_debrisStatGenerated / 300, m_debrisStatDrawn / 300, m_debrisStatArea / 300 / (double)(screenSize[0] * screenSize[1]));
+      m_debrisStatFrames = 0;
+      m_debrisStatGenerated = 0;
+      m_debrisStatDrawn = 0;
+      m_debrisStatArea = 0;
+    }
   }
 }
 
