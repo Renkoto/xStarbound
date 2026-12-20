@@ -496,6 +496,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   m_renderer->setGlobalEffectParameter("tileRenderLayer", 0);
   gpuMark("mgEntities");
   renderEntitiesUntil(RenderLayerBackParticle);
+  gpuMark("mgParticles");
   if (el.particles) renderParticles(renderData, Particle::Layer::Back, m_overlayRenderDirectives.particles);
   gpuMark("liquids");
   renderEntitiesUntil(RenderLayerLiquid);
