@@ -104,9 +104,11 @@ void EnvironmentPainter::update(float dt) {
   m_timer = std::fmod(m_timer, Constants::pi * 100000.0);
 }
 
-void EnvironmentPainter::setDebrisHalfRes(bool enabled, float minRatio) {
+void EnvironmentPainter::setDebrisHalfRes(bool enabled, float minRatio, bool quarterEnabled, float quarterMinRatio) {
   m_debrisHalfRes = enabled;
   m_debrisHalfResMinRatio = minRatio;
+  m_debrisQuarterRes = quarterEnabled;
+  m_debrisQuarterResMinRatio = quarterMinRatio;
 }
 
 void EnvironmentPainter::setDebugStats(bool enabled) {
@@ -400,16 +402,31 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
     Mat3F rotMatrix = Mat3F::rotation(sky.starRotation, viewCenter);
 
     // The debris is a pile of large, soft, overlapping sprites, which costs a lot of fill rate. When the
-    // sprites are magnified on screen (view ratio above the configured minimum), draw it into a half resolution buffer and
-    // blend that over the world in one pass. The result is the same blend, just at the texture's own resolution.
+    // sprites are magnified on screen (view ratio above the configured minimum), draw it into a smaller buffer and
+    // blend that over the world in one pass. The result is the same blend, just at a lower resolution.
+    // A quarter resolution buffer is used at higher ratios, where the soft debris images still keep their detail.
     String previousEffect = m_renderer->currentEffectName();
-    bool halfRes = m_debrisHalfRes && viewPixelRatio >= m_debrisHalfResMinRatio
-        && m_renderer->switchEffectConfig("debris_composite") && m_renderer->switchEffectConfig("debris");
-    if (!halfRes && m_debrisHalfRes && viewPixelRatio >= m_debrisHalfResMinRatio && m_renderer->currentEffectName() != previousEffect)
-      m_renderer->switchEffectConfig(previousEffect);
+    int resolutionDiv = 1;
+    char const* compositeEffect = nullptr;
+    auto tryResolution = [&](int div, char const* debrisEffect, char const* composite) -> bool {
+      if (!m_renderer->switchEffectConfig(composite))
+        return false;
+      if (!m_renderer->switchEffectConfig(debrisEffect)) {
+        m_renderer->switchEffectConfig(previousEffect);
+        return false;
+      }
+      resolutionDiv = div;
+      compositeEffect = composite;
+      return true;
+    };
+    bool quarterRes = m_debrisHalfRes && m_debrisQuarterRes && viewPixelRatio >= m_debrisQuarterResMinRatio
+        && tryResolution(4, "debris_quarter", "debris_quarter_composite");
+    if (!quarterRes && m_debrisHalfRes && viewPixelRatio >= m_debrisHalfResMinRatio)
+      tryResolution(2, "debris", "debris_composite");
+    bool smallBuffer = resolutionDiv > 1;
 
-    float pixelRatio = halfRes ? viewPixelRatio * 0.5f : viewPixelRatio;
-    Vec2F screenSize = halfRes ? Vec2F(m_renderer->currentFrameBufferSize()) : viewScreenSize;
+    float pixelRatio = viewPixelRatio / (float)resolutionDiv;
+    Vec2F screenSize = smallBuffer ? Vec2F(m_renderer->currentFrameBufferSize()) : viewScreenSize;
 
     JsonArray debrisFields = sky.settings.queryArray("spaceDebrisFields");
     for (size_t i = 0; i < debrisFields.size(); ++i) {
@@ -511,8 +528,8 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
 
     m_renderer->flush();
 
-    if (halfRes) {
-      if (m_renderer->switchEffectConfig("debris_composite")) {
+    if (smallBuffer) {
+      if (m_renderer->switchEffectConfig(compositeEffect)) {
         RenderQuad quad(
             TexturePtr{},
             RenderVertex{Vec2F(-1.0f, -1.0f), Vec2F(0.0f, 0.0f), Vec4B::filled(255), 0.0f},
@@ -528,7 +545,8 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
     if (m_debugStats && ++m_debrisStatFrames >= 300) {
       double screenArea = (double)(screenSize[0] * screenSize[1]);
       Logger::info("Debris stats (average per frame over 300 frames): {} generated, {} drawn, {:.2f} screens of sprite area, {}",
-          m_debrisStatGenerated / 300, m_debrisStatDrawn / 300, m_debrisStatArea / 300 / screenArea, halfRes ? "half resolution" : "full resolution");
+          m_debrisStatGenerated / 300, m_debrisStatDrawn / 300, m_debrisStatArea / 300 / screenArea,
+          resolutionDiv == 4 ? "quarter resolution" : resolutionDiv == 2 ? "half resolution" : "full resolution");
       m_debrisStatFrames = 0;
       m_debrisStatGenerated = 0;
       m_debrisStatDrawn = 0;

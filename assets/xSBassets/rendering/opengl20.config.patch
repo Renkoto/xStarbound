@@ -8,6 +8,14 @@
       "textureAddressing" : "clamp",
       "textureFiltering" : "linear"
     },
+    "debrisQuarter" : {
+      "sizeMode" : "screen",
+      "sizeDiv" : 4,
+      "format" : "RGBA8",
+      "clearColor" : [0.0, 0.0, 0.0, 0.0],
+      "textureAddressing" : "clamp",
+      "textureFiltering" : "linear"
+    },
     "world" : {
       "format" : "RGBA16F",
       "double" : true,
