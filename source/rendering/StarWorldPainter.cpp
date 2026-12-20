@@ -170,6 +170,12 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   bool fancyLighting = configuration->get("pathTracedLighting").optBool().value(false);
   bool monochromeLighting = configuration->get("monochromeLighting").optBool().value(false);
 
+  // Set "gpuTimers" to true in the config to log how long the GPU spends on each stage of world rendering.
+  // "gpuTimersParallax" additionally times every parallax layer separately.
+  bool gpuTimers = configuration->get("gpuTimers").optBool().value(false);
+  m_renderer->setGpuTimersEnabled(gpuTimers);
+  auto gpuMark = [&](char const* name) { if (gpuTimers) m_renderer->gpuTimerMark(name); };
+
   // Only xShade needs the 16-bit float world buffer. Classic lighting looks the same on an 8-bit one,
   // and that halves the bandwidth spent on blending the many full-screen background layers.
   // Set "hdrWorldBuffer" to true or false in the config to override this.
@@ -213,6 +219,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   m_renderer->setGlobalEffectParameter("renderLayer", 0);
   m_renderer->setGlobalEffectParameter("tileRenderLayer", 0);
 
+  gpuMark("uploads");
   if (sd.valid) {
     m_renderer->setGlobalEffectParameter("worldTime", sd.worldTime);
     m_renderer->setGlobalEffectParameter("time", sd.worldTime);
@@ -277,12 +284,6 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
     m_renderer->setGlobalEffectParameter("hasTilePreview", false);
     m_renderer->setGlobalEffectParameter("staticCacheDirty", false);
   }
-
-  // Set "gpuTimers" to true in the config to log how long the GPU spends on each stage of world rendering.
-  // "gpuTimersParallax" additionally times every parallax layer separately.
-  bool gpuTimers = configuration->get("gpuTimers").optBool().value(false);
-  m_renderer->setGpuTimersEnabled(gpuTimers);
-  auto gpuMark = [&](char const* name) { if (gpuTimers) m_renderer->gpuTimerMark(name); };
 
   gpuMark("lighting");
   if (stageCallback && !isFullbright && sd.valid)
@@ -462,6 +463,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   renderEntitiesUntil(RenderLayerBackgroundOverlay);
   if (el.backgroundOverlays) drawDrawableSet(renderData.backgroundOverlays, m_overlayRenderDirectives.backgroundOverlays);
   renderEntitiesUntil(RenderLayerBackgroundTile);
+  gpuMark("bgTiles");
   m_renderer->setGlobalEffectParameter("renderLayer", 3);
   m_renderer->setGlobalEffectParameter("tileRenderLayer", 1);
   if (el.backgroundTiles) m_tilePainter->renderBackground(m_camera);
@@ -472,11 +474,14 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   gpuMark("midground");
   m_renderer->setGlobalEffectParameter("renderLayer", 4);
   renderEntitiesUntil(RenderLayerPlatform);
+  gpuMark("mgTiles");
   m_renderer->setGlobalEffectParameter("tileRenderLayer", 2);
   if (el.midgroundTiles) m_tilePainter->renderMidground(m_camera);
   m_renderer->setGlobalEffectParameter("tileRenderLayer", 0);
+  gpuMark("mgEntities");
   renderEntitiesUntil(RenderLayerBackParticle);
   if (el.particles) renderParticles(renderData, Particle::Layer::Back, m_overlayRenderDirectives.particles);
+  gpuMark("liquids");
   renderEntitiesUntil(RenderLayerLiquid);
   m_renderer->setGlobalEffectParameter("renderLayer", 5);
   if (el.liquids) m_tilePainter->renderLiquid(m_camera);
@@ -488,10 +493,12 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   renderEntitiesUntil(RenderLayerMiddleParticle);
   if (el.particles) renderParticles(renderData, Particle::Layer::Middle, m_overlayRenderDirectives.particles);
   renderEntitiesUntil(RenderLayerForegroundTile);
+  gpuMark("fgTiles");
   m_renderer->setGlobalEffectParameter("tileRenderLayer", 2);
   if (el.foregroundTiles) m_tilePainter->renderForeground(m_camera);
   m_renderer->setGlobalEffectParameter("tileRenderLayer", 0);
   m_renderer->setGlobalEffectParameter("renderLayer", 7);
+  gpuMark("fgOverlays");
   renderEntitiesUntil(RenderLayerForegroundOverlay);
   if (el.overlays) drawDrawableSet(renderData.foregroundOverlays, m_overlayRenderDirectives.foregroundOverlays);
   renderEntitiesUntil(RenderLayerFrontParticle);

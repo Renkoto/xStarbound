@@ -311,6 +311,13 @@ private:
   StringMap<double> m_gpuTimerTotals;
   List<String> m_gpuTimerOrder;
   unsigned m_gpuTimerFrames = 0;
+  // Timestamps around the whole GL work of a frame, including work outside the named stages.
+  GLuint m_gpuFrameStartQuery = 0;
+  GLuint m_gpuFrameEndQuery = 0;
+  bool m_gpuFrameActive = false;
+  bool m_gpuFramePending = false;
+  double m_gpuFrameTotalMs = 0;
+  unsigned m_gpuFrameSamples = 0;
   RefPtr<GlFrameBuffer> m_currentFrameBuffer;
   BlendMode m_currentBlendMode = BlendMode::Alpha;
   Maybe<BlendMode> m_blendModeOverride;

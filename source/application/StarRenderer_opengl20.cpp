@@ -925,7 +925,21 @@ void OpenGl20Renderer::gpuTimerMark(String const& name) {
 
 // Reads back finished timer queries without stalling and logs an average every few hundred frames.
 void OpenGl20Renderer::collectGpuTimers() {
-  if (m_gpuPendingQueries.empty() && !m_gpuActiveQuery)
+  if (m_gpuFramePending) {
+    GLuint available = 0;
+    glGetQueryObjectuiv(m_gpuFrameEndQuery, GL_QUERY_RESULT_AVAILABLE, &available);
+    if (available) {
+      GLuint64 start = 0, end = 0;
+      glGetQueryObjectui64v(m_gpuFrameStartQuery, GL_QUERY_RESULT, &start);
+      glGetQueryObjectui64v(m_gpuFrameEndQuery, GL_QUERY_RESULT, &end);
+      if (end > start)
+        m_gpuFrameTotalMs += (end - start) / 1.0e6;
+      ++m_gpuFrameSamples;
+      m_gpuFramePending = false;
+    }
+  }
+
+  if (m_gpuPendingQueries.empty() && !m_gpuActiveQuery && m_gpuFrameSamples == 0 && m_gpuTimerOrder.empty() && !m_gpuFramePending)
     return;
 
   while (!m_gpuPendingQueries.empty()) {
@@ -951,10 +965,13 @@ void OpenGl20Renderer::collectGpuTimers() {
       total += average;
       report += strf("{}: {:.2f} ms, ", name, average);
     }
-    Logger::info("GPU stage times (average over {} frames): {}total: {:.2f} ms", m_gpuTimerFrames, report, total);
+    String frameReport = m_gpuFrameSamples > 0 ? strf("frameAll: {:.2f} ms, ", m_gpuFrameTotalMs / m_gpuFrameSamples) : String();
+    Logger::info("GPU stage times (average over {} frames): {}{}total: {:.2f} ms", m_gpuTimerFrames, report, frameReport, total);
     m_gpuTimerTotals.clear();
     m_gpuTimerOrder.clear();
     m_gpuTimerFrames = 0;
+    m_gpuFrameTotalMs = 0;
+    m_gpuFrameSamples = 0;
   }
 }
 
@@ -1182,6 +1199,17 @@ void OpenGl20Renderer::clearDefaultFramebuffer() {
 void OpenGl20Renderer::startFrame() {
   collectGpuTimers();
 
+  if (m_gpuTimersEnabled && !m_gpuFramePending && (GLEW_VERSION_3_3 || GLEW_ARB_timer_query)) {
+    if (!m_gpuFrameStartQuery)
+      glGenQueries(1, &m_gpuFrameStartQuery);
+    if (!m_gpuFrameEndQuery)
+      glGenQueries(1, &m_gpuFrameEndQuery);
+    if (m_gpuFrameStartQuery && m_gpuFrameEndQuery) {
+      glQueryCounter(m_gpuFrameStartQuery, GL_TIMESTAMP);
+      m_gpuFrameActive = true;
+    }
+  }
+
   if (m_gpuTimersEnabled)
     gpuTimerMark("clears");
 
@@ -1233,6 +1261,12 @@ void OpenGl20Renderer::finishFrame() {
 
   // Blit if another shader hasn't
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+  if (m_gpuFrameActive && (GLEW_VERSION_3_3 || GLEW_ARB_timer_query)) {
+    glQueryCounter(m_gpuFrameEndQuery, GL_TIMESTAMP);
+    m_gpuFrameActive = false;
+    m_gpuFramePending = true;
+  }
 
   if (DebugEnabled)
     logGlErrorSummary("OpenGL errors this frame");
