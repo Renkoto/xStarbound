@@ -538,12 +538,14 @@ bool TilePainter::parallaxVisibleRects(WorldCamera const& camera, List<RectI>& o
     float fx1 = tileMinScreen[0] + (float)run.x1 * scale;
     float fy0 = tileMinScreen[1] + (float)run.y0 * scale;
     float fy1 = tileMinScreen[1] + (float)run.y1 * scale;
-    // Pixels whose centers lie inside [f0, f1], kept 1 pixel away from the outer boundary so tile edges
-    // never expose the background behind them.
-    int ix0 = std::max(0, (int)std::ceil(fx0 - 0.5f) + 1);
-    int ix1 = std::min((int)screenSize[0], (int)std::ceil(fx1 - 0.5f) - 1);
-    int iy0 = std::max(0, (int)std::ceil(fy0 - 0.5f) + 1);
-    int iy1 = std::min((int)screenSize[1], (int)std::ceil(fy1 - 0.5f) - 1);
+    // Pixels whose centers lie inside [f0, f1). Rectangles touch without gaps or overlap, so no strip
+    // of parallax is skipped between rows with a different terrain profile. Opaque tiles are drawn
+    // over their own cells later using the same transformation, so no margin is needed.
+    int sx = (int)screenSize[0], sy = (int)screenSize[1];
+    int ix0 = std::min(sx, std::max(0, (int)std::ceil(fx0 - 0.5f)));
+    int ix1 = std::min(sx, std::max(0, (int)std::ceil(fx1 - 0.5f)));
+    int iy0 = std::min(sy, std::max(0, (int)std::ceil(fy0 - 0.5f)));
+    int iy1 = std::min(sy, std::max(0, (int)std::ceil(fy1 - 0.5f)));
     if (ix1 > ix0 && iy1 > iy0)
       out.append(RectI(ix0, iy0, ix1, iy1));
   }
