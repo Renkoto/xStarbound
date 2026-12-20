@@ -71,6 +71,59 @@ void appendClippedRayTriangle(RendererPtr const& renderer, Vec2F const& screenSi
   renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderPoly>(), std::move(clipped));
 }
 
+// Same as appendClippedRayTriangle, but clips against an arbitrary screen rectangle (origin, size)
+// and translates the result back by origin. Used to restrict sun rays to the areas tiles leave visible.
+void appendClippedRayTriangleRect(RendererPtr const& renderer, Vec2F const& origin, Vec2F const& size, Vec3B const& color,
+    Vec2F const& p0, int a0, Vec2F const& p1, int a1, Vec2F const& p2, int a2) {
+  RayClipVertex poly[12];
+  RayClipVertex next[12];
+  int count = 3;
+  poly[0] = {p0, (float)a0};
+  poly[1] = {p1, (float)a1};
+  poly[2] = {p2, (float)a2};
+
+  auto distance = [&](RayClipVertex const& v, int edge) -> float {
+    switch (edge) {
+      case 0: return v.position[0];
+      case 1: return size[0] - v.position[0];
+      case 2: return v.position[1];
+      default: return size[1] - v.position[1];
+    }
+  };
+
+  for (int edge = 0; edge < 4 && count > 0; ++edge) {
+    int nextCount = 0;
+    for (int i = 0; i < count; ++i) {
+      RayClipVertex const& cur = poly[i];
+      RayClipVertex const& prev = poly[(i + count - 1) % count];
+      float dCur = distance(cur, edge);
+      float dPrev = distance(prev, edge);
+      bool curInside = dCur >= 0.0f;
+      bool prevInside = dPrev >= 0.0f;
+      if (curInside != prevInside) {
+        float t = dPrev / (dPrev - dCur);
+        next[nextCount++] = {prev.position + (cur.position - prev.position) * t, prev.alpha + (cur.alpha - prev.alpha) * t};
+      }
+      if (curInside)
+        next[nextCount++] = cur;
+    }
+    count = nextCount;
+    for (int i = 0; i < count; ++i)
+      poly[i] = next[i];
+  }
+  if (count < 3)
+    return;
+
+  RenderPoly clipped;
+  clipped.vertexes.reserve(count);
+  for (int i = 0; i < count; ++i) {
+    int alpha = (int)(poly[i].alpha + 0.5f);
+    alpha = std::max(0, std::min(255, alpha));
+    clipped.vertexes.append(RenderVertex{poly[i].position + origin, Vec2F(), Vec4B(color, alpha), 0.0f});
+  }
+  renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderPoly>(), std::move(clipped));
+}
+
 } // namespace
 
 float const EnvironmentPainter::SunriseTime = 0.072f;
@@ -660,9 +713,9 @@ void EnvironmentPainter::renderPlanetHorizon(float pixelRatio, Vec2F const& scre
   m_renderer->flush();
 }
 
-void EnvironmentPainter::renderFrontOrbiters(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky) {
+void EnvironmentPainter::renderFrontOrbiters(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects) {
   for (auto const& orbiter : sky.frontOrbiters(screenSize / pixelRatio))
-    drawOrbiter(pixelRatio, screenSize, sky, orbiter);
+    drawOrbiter(pixelRatio, screenSize, sky, orbiter, visibleScreenRects);
 
   m_renderer->flush();
 }
@@ -1035,8 +1088,7 @@ void EnvironmentPainter::cleanup(int64_t textureTimeout) {
   m_textureGroup->cleanup(textureTimeout);
 }
 
-void EnvironmentPainter::drawRays(
-    float pixelRatio, SkyRenderData const& sky, Vec2F start, float length, double time, float alpha, Vec2F const& screenSize) {
+void EnvironmentPainter::drawRays(float pixelRatio, SkyRenderData const& sky, Vec2F start, float length, double time, float alpha, Vec2F const& screenSize, List<RectI> const* visibleScreenRects) {
   // All magic constants are either 2PI or arbritrary to allow the Perlin to act
   // as a PRNG
   float sectorWidth = 2 * Constants::pi / RayCount; // Radians
@@ -1052,7 +1104,8 @@ void EnvironmentPainter::drawRays(
         time,
         color,
         alpha,
-        screenSize);
+        screenSize,
+        visibleScreenRects);
 
   m_renderer->flush();
 }
@@ -1066,7 +1119,8 @@ void EnvironmentPainter::drawRay(float pixelRatio,
     double time,
     Vec3B color,
     float alpha,
-    Vec2F const& screenSize) {
+    Vec2F const& screenSize,
+    List<RectI> const* visibleScreenRects) {
   // All magic constants are arbritrary to allow the Perlin to act as a PRNG
 
   float currentTime = sky.timeOfDay / sky.dayLength;
@@ -1094,12 +1148,26 @@ void EnvironmentPainter::drawRay(float pixelRatio,
   Vec2F nearB = start + nearDirectionB;
   Vec2F farB = start + farDirectionB * length;
 
-  // Same two triangles as the old quad, cropped to the screen.
-  appendClippedRayTriangle(m_renderer, screenSize, RayColor, farA, 0, nearA, sideAlphaA[3], nearB, sideAlphaB[3]);
-  appendClippedRayTriangle(m_renderer, screenSize, RayColor, farA, 0, nearB, sideAlphaB[3], farB, 0);
+  // Same two triangles as the old quad, cropped to the screen (and, when tiles cover part of it, to the
+  // screen areas the tiles leave visible, so hidden pixels are not shaded).
+  auto emitRayTriangle = [&](Vec2F const& a, int aa, Vec2F const& b, int ab, Vec2F const& c, int ac) {
+    if (!visibleScreenRects || visibleScreenRects->empty()) {
+      appendClippedRayTriangle(m_renderer, screenSize, RayColor, a, aa, b, ab, c, ac);
+      return;
+    }
+    for (RectI const& r : *visibleScreenRects) {
+      if (r.xMax() <= r.xMin() || r.yMax() <= r.yMin())
+        continue;
+      Vec2F origin((float)r.xMin(), (float)r.yMin());
+      Vec2F size((float)(r.xMax() - r.xMin()), (float)(r.yMax() - r.yMin()));
+      appendClippedRayTriangleRect(m_renderer, origin, size, RayColor, a - origin, aa, b - origin, ab, c - origin, ac);
+    }
+  };
+  emitRayTriangle(farA, 0, nearA, sideAlphaA[3], nearB, sideAlphaB[3]);
+  emitRayTriangle(farA, 0, nearB, sideAlphaB[3], farB, 0);
 }
 
-void EnvironmentPainter::drawOrbiter(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, SkyOrbiter const& orbiter) {
+void EnvironmentPainter::drawOrbiter(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, SkyOrbiter const& orbiter, List<RectI> const* visibleScreenRects) {
   float alpha = 1.0f;
   Vec2F position;
 
@@ -1117,7 +1185,7 @@ void EnvironmentPainter::drawOrbiter(float pixelRatio, Vec2F const& screenSize, 
 
   if (orbiter.type == SkyOrbiterType::Sun) {
     alpha = sky.dayLevel;
-    drawRays(pixelRatio, sky, position, std::max(screenSize[0], screenSize[1]), m_timer, sky.skyAlpha, screenSize);
+    drawRays(pixelRatio, sky, position, std::max(screenSize[0], screenSize[1]), m_timer, sky.skyAlpha, screenSize, visibleScreenRects);
   }
 
   TexturePtr texture = m_textureGroup->loadTexture(orbiter.image);

@@ -24,7 +24,7 @@ public:
   void renderDebrisFields(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky);
   void renderBackOrbiters(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky);
   void renderPlanetHorizon(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky);
-  void renderFrontOrbiters(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky);
+  void renderFrontOrbiters(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects = nullptr);
   void renderSky(Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects = nullptr);
 
   void renderParallaxLayers(Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky, bool gpuTimers = false,
@@ -56,7 +56,7 @@ private:
   static float const RayMinUnscaledAlpha;
   static Vec3B const RayColor;
 
-  void drawRays(float pixelRatio, SkyRenderData const& sky, Vec2F start, float length, double time, float alpha, Vec2F const& screenSize);
+  void drawRays(float pixelRatio, SkyRenderData const& sky, Vec2F start, float length, double time, float alpha, Vec2F const& screenSize, List<RectI> const* visibleScreenRects = nullptr);
   void drawRay(float pixelRatio,
       SkyRenderData const& sky,
       Vec2F start,
@@ -66,8 +66,9 @@ private:
       double time,
       Vec3B color,
       float alpha,
-      Vec2F const& screenSize);
-  void drawOrbiter(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, SkyOrbiter const& orbiter);
+      Vec2F const& screenSize,
+      List<RectI> const* visibleScreenRects = nullptr);
+  void drawOrbiter(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, SkyOrbiter const& orbiter, List<RectI> const* visibleScreenRects = nullptr);
 
   // Non-transparent bounds of a parallax image, in texels. Cached per image path.
   struct ParallaxBounds {
