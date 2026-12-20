@@ -73,6 +73,12 @@ private:
   };
   Maybe<ParallaxBounds> parallaxBounds(AssetPath const& path, Vec2U textureSize);
 
+  // Rectangles (in texels) that cover every non-transparent part of a debris image, built from a
+  // coarse grid. Large debris images are mostly empty. Cached per image string.
+  typedef shared_ptr<List<RectF> const> DebrisCells;
+  DebrisCells debrisCells(String const& image, Vec2U textureSize);
+  void checkReloaded();
+
   // Largest rectangle of fully opaque texels of a parallax image, with a 1 texel margin for
   // filtering, in texels. Cached per image path.
   struct ParallaxOpaque {
@@ -95,6 +101,7 @@ private:
   size_t m_debrisStatDrawn = 0;
   double m_debrisStatArea = 0;
   HashMap<AssetPath, Maybe<ParallaxBounds>> m_parallaxBounds;
+  HashMap<String, DebrisCells> m_debrisCells;
   HashMap<AssetPath, Maybe<ParallaxOpaque>> m_parallaxOpaque;
   TrackerListenerPtr m_reloadTracker;
   PerlinF m_rayPerlin;

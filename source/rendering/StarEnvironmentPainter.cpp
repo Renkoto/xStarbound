@@ -112,6 +112,109 @@ void EnvironmentPainter::setParallaxTrim(bool trim) {
   m_parallaxTrim = trim;
 }
 
+void EnvironmentPainter::checkReloaded() {
+  if (m_reloadTracker->pullTriggered()) {
+    m_parallaxBounds.clear();
+    m_parallaxOpaque.clear();
+    m_debrisCells.clear();
+  }
+}
+
+EnvironmentPainter::DebrisCells EnvironmentPainter::debrisCells(String const& imageName, Vec2U textureSize) {
+  if (auto found = m_debrisCells.ptr(imageName))
+    return *found;
+
+  auto fullImage = make_shared<List<RectF> const>(List<RectF>{RectF::withSize(Vec2F(), Vec2F(textureSize))});
+  DebrisCells result = fullImage;
+
+  auto image = Root::singleton().assets()->tryImage(AssetPath::split(imageName));
+  if (image && image->size() == textureSize
+      && (image->pixelFormat() == PixelFormat::RGBA32 || image->pixelFormat() == PixelFormat::BGRA32)) {
+    unsigned const cell = 16;
+    unsigned const margin = 2;
+    unsigned width = image->width(), height = image->height();
+    unsigned cols = (width + cell - 1) / cell, rows = (height + cell - 1) / cell;
+    List<uint8_t> used(cols * rows, 0);
+    uint8_t const* data = image->data();
+    size_t usedCount = 0;
+    for (unsigned y = 0; y < height; ++y) {
+      uint8_t const* row = data + (size_t)y * width * 4;
+      for (unsigned x = 0; x < width; ++x) {
+        if (row[x * 4 + 3] == 0)
+          continue;
+        // Mark the cell of this texel and any neighbour cell within the filtering margin.
+        unsigned cx0 = (x >= margin ? x - margin : 0) / cell, cx1 = std::min(width - 1, x + margin) / cell;
+        unsigned cy0 = (y >= margin ? y - margin : 0) / cell, cy1 = std::min(height - 1, y + margin) / cell;
+        for (unsigned cy = cy0; cy <= cy1; ++cy)
+          for (unsigned cx = cx0; cx <= cx1; ++cx)
+            if (!used[cy * cols + cx]) {
+              used[cy * cols + cx] = 1;
+              ++usedCount;
+            }
+      }
+    }
+
+    if (usedCount == 0) {
+      result = make_shared<List<RectF> const>();
+    } else {
+      // Merge horizontal runs, then runs with identical extents on consecutive rows.
+      struct Run { unsigned x0, x1, y0, y1; };
+      List<Run> open, finished;
+      for (unsigned cy = 0; cy < rows; ++cy) {
+        List<Run> current;
+        for (unsigned cx = 0; cx < cols;) {
+          if (!used[cy * cols + cx]) { ++cx; continue; }
+          unsigned start = cx;
+          while (cx < cols && used[cy * cols + cx]) ++cx;
+          current.append({start, cx, cy, cy + 1});
+        }
+        List<Run> nextOpen;
+        for (auto const& run : current) {
+          bool merged = false;
+          for (auto& o : open) {
+            if (o.x0 == run.x0 && o.x1 == run.x1 && o.y1 == cy) {
+              o.y1 = cy + 1;
+              nextOpen.append(o);
+              o.x0 = o.x1 = 0; // consumed
+              merged = true;
+              break;
+            }
+          }
+          if (!merged)
+            nextOpen.append(run);
+        }
+        for (auto const& o : open)
+          if (o.x1 != 0)
+            finished.append(o);
+        open = std::move(nextOpen);
+      }
+      for (auto const& o : open)
+        finished.append(o);
+
+      // Too many pieces costs more than it saves, so fall back to the bounding box.
+      auto rects = make_shared<List<RectF>>();
+      if (finished.size() <= 96) {
+        for (auto const& run : finished)
+          rects->append(RectF(Vec2F(run.x0 * cell, run.y0 * cell),
+              Vec2F(std::min(width, run.x1 * cell), std::min(height, run.y1 * cell))));
+      } else {
+        unsigned x0 = cols, x1 = 0, y0 = rows, y1 = 0;
+        for (auto const& run : finished) {
+          x0 = std::min(x0, run.x0); x1 = std::max(x1, run.x1);
+          y0 = std::min(y0, run.y0); y1 = std::max(y1, run.y1);
+        }
+        rects->append(RectF(Vec2F(x0 * cell, y0 * cell), Vec2F(std::min(width, x1 * cell), std::min(height, y1 * cell))));
+      }
+      result = rects;
+    }
+  }
+
+  if (m_debrisCells.size() > 256)
+    m_debrisCells.clear();
+  m_debrisCells.set(imageName, result);
+  return result;
+}
+
 Maybe<EnvironmentPainter::ParallaxBounds> EnvironmentPainter::parallaxBounds(AssetPath const& path, Vec2U textureSize) {
   if (auto found = m_parallaxBounds.ptr(path))
     return *found;
@@ -294,13 +397,22 @@ void EnvironmentPainter::renderDebrisFields(float pixelRatio, Vec2F const& scree
       Vec2D velocityOffset = -Vec2D(debrisXVel, debrisYVel) * sky.epochTime;
 
       JsonArray imageOptions = debrisField.query("list").toArray();
+      checkReloaded();
+      struct DebrisImage {
+        TexturePtr texture;
+        Vec2F size;
+        DebrisCells cells;
+      };
       Vec2U biggest = Vec2U();
-      HashMap<String, Vec2F> imageSizes;
+      HashMap<String, DebrisImage> imageInfo;
       for (Json const& json : imageOptions) {
         TexturePtr texture = m_textureGroup->loadTexture(*json.stringPtr());
         if (!texture) continue;
         biggest = biggest.piecewiseMax(texture->size());
-        imageSizes.insert(*json.stringPtr(), Vec2F(texture->size()));
+        DebrisImage info{texture, Vec2F(texture->size()), {}};
+        if (m_parallaxTrim)
+          info.cells = debrisCells(*json.stringPtr(), texture->size());
+        imageInfo.insert(*json.stringPtr(), std::move(info));
       }
 
       float screenBuffer = ceil((float)biggest.max() * (float)Constants::sqrt2);
@@ -321,10 +433,11 @@ void EnvironmentPainter::renderDebrisFields(float pixelRatio, Vec2F const& scree
 
         // The field is padded by the biggest sprite on every side, so most of the generated
         // items are far off screen. Skip the ones whose rotated bounds can't reach the screen.
-        auto sizeIt = imageSizes.find(debrisItem.second.first);
-        if (sizeIt == imageSizes.end())
+        auto infoIt = imageInfo.find(debrisItem.second.first);
+        if (infoIt == imageInfo.end())
           continue;
-        Vec2F spriteSize = sizeIt->second * pixelRatio;
+        DebrisImage const& info = infoIt->second;
+        Vec2F spriteSize = info.size * pixelRatio;
         float radius = spriteSize.magnitude() / 2;
         Vec2F screenPosition = debrisPosition * pixelRatio;
         ++m_debrisStatGenerated;
@@ -332,10 +445,41 @@ void EnvironmentPainter::renderDebrisFields(float pixelRatio, Vec2F const& scree
             || screenPosition[1] + radius < 0 || screenPosition[1] - radius > screenSize[1])
           continue;
         ++m_debrisStatDrawn;
-        m_debrisStatArea += spriteSize[0] * spriteSize[1];
 
         float debrisAngle = fmod(Constants::deg2rad * debrisItem.second.second * sky.epochTime, Constants::pi * 2) + sky.starRotation;
-        drawOrbiter(pixelRatio, screenSize, sky, {SkyOrbiterType::SpaceDebris, 1.0f, debrisAngle, debrisItem.second.first, debrisPosition});
+
+        if (!info.cells) {
+          m_debrisStatArea += spriteSize[0] * spriteSize[1];
+          drawOrbiter(pixelRatio, screenSize, sky, {SkyOrbiterType::SpaceDebris, 1.0f, debrisAngle, debrisItem.second.first, debrisPosition});
+          continue;
+        }
+
+        // Draw only the parts of the image that have something in them, and only those that can be seen.
+        Mat3F renderMatrix = Mat3F::rotation(debrisAngle, screenPosition);
+        Vec2F halfSize = info.size / 2;
+        for (RectF const& cell : *info.cells) {
+          Vec2F p0 = screenPosition + (cell.min() - halfSize) * pixelRatio;
+          Vec2F p2 = screenPosition + (cell.max() - halfSize) * pixelRatio;
+          Vec2F p1 = Vec2F(p2[0], p0[1]);
+          Vec2F p3 = Vec2F(p0[0], p2[1]);
+          p0 = renderMatrix.transformVec2(p0);
+          p1 = renderMatrix.transformVec2(p1);
+          p2 = renderMatrix.transformVec2(p2);
+          p3 = renderMatrix.transformVec2(p3);
+          float minX = std::min(std::min(p0[0], p1[0]), std::min(p2[0], p3[0]));
+          float maxX = std::max(std::max(p0[0], p1[0]), std::max(p2[0], p3[0]));
+          float minY = std::min(std::min(p0[1], p1[1]), std::min(p2[1], p3[1]));
+          float maxY = std::max(std::max(p0[1], p1[1]), std::max(p2[1], p3[1]));
+          if (maxX < 0 || minX > screenSize[0] || maxY < 0 || minY > screenSize[1])
+            continue;
+          m_debrisStatArea += (double)(cell.width() * cell.height()) * pixelRatio * pixelRatio;
+          m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), info.texture,
+              p0, Vec2F(cell.xMin(), cell.yMin()),
+              p1, Vec2F(cell.xMax(), cell.yMin()),
+              p2, Vec2F(cell.xMax(), cell.yMax()),
+              p3, Vec2F(cell.xMin(), cell.yMax()),
+              Vec4B(255, 255, 255, 255), 0.0f);
+        }
       }
     }
 
@@ -458,10 +602,7 @@ void EnvironmentPainter::renderParallaxLayers(
 
   auto& primitives = m_renderer->immediatePrimitives();
 
-  if (m_reloadTracker->pullTriggered()) {
-    m_parallaxBounds.clear();
-    m_parallaxOpaque.clear();
-  }
+  checkReloaded();
 
   struct PendingQuad {
     TexturePtr texture;
