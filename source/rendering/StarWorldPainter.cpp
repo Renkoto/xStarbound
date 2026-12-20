@@ -292,6 +292,14 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
 
   m_tilePainter->setup(m_camera, renderData, m_tileRenderDirectives);
 
+  // Tiles are drawn on top of everything drawn in this section. Find the screen areas not covered by an
+  // opaque tile so hidden environment and parallax pixels are skipped.
+  bool fullTileCover = false;
+  List<RectI> parallaxVisible;
+  bool parallaxTileOcclusion = false;
+  if (configuration->get("parallaxTrim").optBool().value(true))
+    parallaxTileOcclusion = m_tilePainter->parallaxVisibleRects(m_camera, parallaxVisible, &fullTileCover);
+
   // Stars, Debris Fields, Sky, and Orbiters
 
   // Use a fixed pixel ratio for certain things.
@@ -342,29 +350,31 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
     m_renderer->setGlobalEffectParameter("moonVisible", moonVisible);
   }
 
-  if (el.stars) {
-    gpuMark("stars");
-    m_environmentPainter->renderStars(starAndDebrisRatio, screenSizeF, renderData.skyRenderData);
-  }
-  if (el.debrisFields) {
-    gpuMark("debris");
-    m_environmentPainter->renderDebrisFields(starAndDebrisRatio, screenSizeF, renderData.skyRenderData);
-  }
-  if (el.backOrbiters) {
-    gpuMark("backOrbiters");
-    m_environmentPainter->renderBackOrbiters(orbiterAndPlanetRatio, screenSizeF, renderData.skyRenderData);
-  }
-  if (el.planetHorizon) {
-    gpuMark("horizon");
-    m_environmentPainter->renderPlanetHorizon(orbiterAndPlanetRatio, screenSizeF, renderData.skyRenderData);
-  }
-  if (el.sky) {
-    gpuMark("sky");
-    m_environmentPainter->renderSky(screenSizeF, renderData.skyRenderData);
-  }
-  if (el.frontOrbiters) {
-    gpuMark("frontOrbiters");
-    m_environmentPainter->renderFrontOrbiters(orbiterAndPlanetRatio, screenSizeF, renderData.skyRenderData);
+  if (!fullTileCover) {
+    if (el.stars) {
+      gpuMark("stars");
+      m_environmentPainter->renderStars(starAndDebrisRatio, screenSizeF, renderData.skyRenderData);
+    }
+    if (el.debrisFields) {
+      gpuMark("debris");
+      m_environmentPainter->renderDebrisFields(starAndDebrisRatio, screenSizeF, renderData.skyRenderData);
+    }
+    if (el.backOrbiters) {
+      gpuMark("backOrbiters");
+      m_environmentPainter->renderBackOrbiters(orbiterAndPlanetRatio, screenSizeF, renderData.skyRenderData);
+    }
+    if (el.planetHorizon) {
+      gpuMark("horizon");
+      m_environmentPainter->renderPlanetHorizon(orbiterAndPlanetRatio, screenSizeF, renderData.skyRenderData);
+    }
+    if (el.sky) {
+      gpuMark("sky");
+      m_environmentPainter->renderSky(screenSizeF, renderData.skyRenderData);
+    }
+    if (el.frontOrbiters) {
+      gpuMark("frontOrbiters");
+      m_environmentPainter->renderFrontOrbiters(orbiterAndPlanetRatio, screenSizeF, renderData.skyRenderData);
+    }
   }
 
   m_renderer->flush();
@@ -426,9 +436,10 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   m_environmentPainter->setDebugStats(configuration->get("gpuTimers").optBool().value(false));
   m_environmentPainter->setParallaxTrim(configuration->get("parallaxTrim").optBool().value(true));
   gpuMark("parallax");
-  if (el.parallax && !renderData.parallaxLayers.empty())
+  if (el.parallax && !renderData.parallaxLayers.empty() && !fullTileCover)
     m_environmentPainter->renderParallaxLayers(m_parallaxWorldPosition, m_camera, renderData.parallaxLayers, renderData.skyRenderData,
-        gpuTimers && configuration->get("gpuTimersParallax").optBool().value(false));
+        gpuTimers && configuration->get("gpuTimersParallax").optBool().value(false),
+        parallaxTileOcclusion ? &parallaxVisible : nullptr);
 
   m_renderer->flush();
   gpuMark("postParallax");

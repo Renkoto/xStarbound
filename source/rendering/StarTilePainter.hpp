@@ -58,6 +58,10 @@ public:
   void renderLiquid(WorldCamera const& camera);
   void renderForeground(WorldCamera const& camera);
 
+  // Screen rectangles not covered by an opaque tile, merged into as few rectangles as possible.
+  // Returns false when the tile data does not help (no covered tile, too many pieces, ...).
+  bool parallaxVisibleRects(WorldCamera const& camera, List<RectI>& out, bool* fullCover = nullptr) const;
+
   // Clears any render data, as well as cleaning up old cached textures and
   // chunks.
   void cleanup();
@@ -77,7 +81,13 @@ private:
     float textureMovementFactor;
   };
 
-  typedef HashMap<TerrainLayer, HashMap<QuadZLevel, RenderBufferPtr>> TerrainChunk;
+  typedef HashMap<TerrainLayer, HashMap<QuadZLevel, RenderBufferPtr>> TerrainLayerBuffers;
+
+  struct TerrainChunk {
+    TerrainLayerBuffers layers;
+    // World tile positions whose cell is fully covered by an opaque foreground block or background wall.
+    List<Vec2I> opaqueCells;
+  };
   typedef HashMap<LiquidId, RenderBufferPtr> LiquidChunk;
 
   typedef tuple<MaterialId, MaterialRenderPieceIndex, MaterialHue, bool> MaterialPieceTextureKey;
@@ -101,7 +111,10 @@ private:
   shared_ptr<LiquidChunk const> getLiquidChunk(WorldRenderData& renderData, Vec2I chunkIndex, String const& renderDirectives = "");
 
   bool produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimitive>>& primitives,
-      TerrainLayer terrainLayer, Vec2I const& pos, WorldRenderData const& renderData, String const& renderDirectives = "");
+      TerrainLayer terrainLayer, Vec2I const& pos, WorldRenderData const& renderData, String const& renderDirectives = "",
+      bool* opaqueCell = nullptr);
+  // True when every texel of the given piece texture rectangle has full alpha.
+  bool pieceRectOpaque(MaterialRenderPieceConstPtr const& piece, RectF const& texCoords);
   void produceLiquidPrimitives(HashMap<LiquidId, List<RenderPrimitive>>& primitives, Vec2I const& pos, WorldRenderData const& renderData, String const& renderDirectives = "");
 
   float liquidDrawLevel(float liquidLevel) const;
@@ -112,6 +125,7 @@ private:
   TextureGroupPtr m_textureGroup;
 
   HashTtlCache<TextureKey, TexturePtr, TextureKeyHash> m_textureCache;
+  HashMap<String, bool> m_opaquePieces;
   HashTtlCache<pair<Vec2I, ChunkHash>, shared_ptr<TerrainChunk const>> m_terrainChunkCache;
   HashTtlCache<pair<Vec2I, ChunkHash>, shared_ptr<LiquidChunk const>> m_liquidChunkCache;
 

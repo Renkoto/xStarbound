@@ -38,6 +38,7 @@ void TilePainter::flushCaches(String const& liquidDirectives) {
   m_terrainChunkCache.clear();
   m_liquidChunkCache.clear();
   m_textureCache.clear();
+  m_opaquePieces.clear();
 
   auto& root = Root::singleton();
   auto assets = root.assets();
@@ -201,7 +202,7 @@ TilePainter::ChunkHash TilePainter::liquidChunkHash(WorldRenderData& renderData,
 void TilePainter::renderTerrainChunks(WorldCamera const& camera, TerrainLayer terrainLayer) {
   Map<QuadZLevel, List<RenderBufferPtr>> zOrderBuffers;
   for (auto const& chunk : m_pendingTerrainChunks) {
-    for (auto const& pair : chunk->value(terrainLayer))
+    for (auto const& pair : chunk->layers.value(terrainLayer))
       zOrderBuffers[pair.first].append(pair.second);
   }
 
@@ -224,22 +225,25 @@ shared_ptr<TilePainter::TerrainChunk const> TilePainter::getTerrainChunk(WorldRe
     HashMap<TerrainLayer, HashMap<QuadZLevel, List<RenderPrimitive>>> terrainPrimitives;
 
     RectI tileRange = RectI::withSize(chunkIndex * RenderChunkSize, Vec2I::filled(RenderChunkSize));
+    auto chunk = make_shared<TerrainChunk>();
     for (int x = tileRange.xMin(); x < tileRange.xMax(); ++x) {
       for (int y = tileRange.yMin(); y < tileRange.yMax(); ++y) {
-        bool occluded = this->produceTerrainPrimitives(terrainPrimitives[TerrainLayer::Foreground], TerrainLayer::Foreground, {x, y}, renderData, renderDirectives.foreground);
-        occluded = this->produceTerrainPrimitives(terrainPrimitives[TerrainLayer::Midground], TerrainLayer::Midground, {x, y}, renderData, renderDirectives.midground) || occluded;
+        bool foregroundOpaque = false;
+        bool foregroundOccludes = this->produceTerrainPrimitives(terrainPrimitives[TerrainLayer::Foreground], TerrainLayer::Foreground, {x, y}, renderData, renderDirectives.foreground, &foregroundOpaque);
+        bool occluded = this->produceTerrainPrimitives(terrainPrimitives[TerrainLayer::Midground], TerrainLayer::Midground, {x, y}, renderData, renderDirectives.midground) || foregroundOccludes;
+        bool backgroundOpaque = false;
         if (!occluded)
-          this->produceTerrainPrimitives(terrainPrimitives[TerrainLayer::Background], TerrainLayer::Background, {x, y}, renderData, renderDirectives.background);
+          this->produceTerrainPrimitives(terrainPrimitives[TerrainLayer::Background], TerrainLayer::Background, {x, y}, renderData, renderDirectives.background, &backgroundOpaque);
+        if (foregroundOpaque || backgroundOpaque)
+          chunk->opaqueCells.append({x, y});
       }
     }
-
-    auto chunk = make_shared<TerrainChunk>();
 
     for (auto& layerPair : terrainPrimitives) {
       for (auto& zLevelPair : layerPair.second) {
         auto rb = m_renderer->createRenderBuffer();
         rb->set(zLevelPair.second);
-        (*chunk)[layerPair.first][zLevelPair.first] = std::move(rb);
+        chunk->layers[layerPair.first][zLevelPair.first] = std::move(rb);
       }
     }
 
@@ -271,7 +275,8 @@ shared_ptr<TilePainter::LiquidChunk const> TilePainter::getLiquidChunk(WorldRend
 }
 
 bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimitive>>& primitives,
-    TerrainLayer terrainLayer, Vec2I const& pos, WorldRenderData const& renderData, String const& renderDirectives) {
+    TerrainLayer terrainLayer, Vec2I const& pos, WorldRenderData const& renderData, String const& renderDirectives,
+    bool* opaqueCell) {
   auto& root = Root::singleton();
   auto assets = Root::singleton().assets();
   auto materialDatabase = root.materialDatabase();
@@ -330,6 +335,8 @@ bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimit
 
   auto modRenderProfile = materialDatabase->modRenderProfile(mod);
 
+  bool producedPiece = false;
+
   if (materialRenderProfile) {
     occlude = materialRenderProfile->occludesBehind;
 
@@ -346,6 +353,12 @@ bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimit
       if (!variant) continue;
       RectF textureCoords = variant->wrap(variance);
       RectF worldCoords = RectF::withSize(piecePair.second / TilePixels + Vec2F(pos), textureCoords.size() / TilePixels);
+      if (opaqueCell && terrainLayer == TerrainLayer::Background
+          && worldCoords.min()[0] <= (float)pos[0] + 0.001f && worldCoords.min()[1] <= (float)pos[1] + 0.001f
+          && worldCoords.max()[0] >= (float)pos[0] + 0.999f && worldCoords.max()[1] >= (float)pos[1] + 0.999f
+          && pieceRectOpaque(piecePair.first, textureCoords))
+        *opaqueCell = true;
+      producedPiece = true;
       quadList.emplace_back(std::in_place_type_t<RenderQuad>(), std::move(texture),
           worldCoords.min(),
           textureCoords.min(),
@@ -374,6 +387,12 @@ bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimit
       if (!variant) continue;
       auto& textureCoords = variant->wrap(variance);
       RectF worldCoords = RectF::withSize(piecePair.second / TilePixels + Vec2F(pos), textureCoords.size() / TilePixels);
+      if (opaqueCell && terrainLayer == TerrainLayer::Background
+          && worldCoords.min()[0] <= (float)pos[0] + 0.001f && worldCoords.min()[1] <= (float)pos[1] + 0.001f
+          && worldCoords.max()[0] >= (float)pos[0] + 0.999f && worldCoords.max()[1] >= (float)pos[1] + 0.999f
+          && pieceRectOpaque(piecePair.first, textureCoords))
+        *opaqueCell = true;
+      producedPiece = true;
       quadList.emplace_back(std::in_place_type_t<RenderQuad>(), std::move(texture),
           worldCoords.min(), textureCoords.min(),
           Vec2F(worldCoords.xMax(), worldCoords.yMin()), Vec2F(textureCoords.xMax(), textureCoords.yMin()),
@@ -402,7 +421,133 @@ bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimit
         color, 1.0f);
   }
 
+  if (opaqueCell && terrainLayer == TerrainLayer::Foreground && occlude && producedPiece)
+    *opaqueCell = true;
+
   return occlude;
+}
+
+bool TilePainter::pieceRectOpaque(MaterialRenderPieceConstPtr const& piece, RectF const& texCoords) {
+  int x0 = (int)std::floor(texCoords.xMin() + 0.001f), y0 = (int)std::floor(texCoords.yMin() + 0.001f);
+  int x1 = (int)std::ceil(texCoords.xMax() - 0.001f), y1 = (int)std::ceil(texCoords.yMax() - 0.001f);
+  if (x1 <= x0 || y1 <= y0)
+    return false;
+
+  String key = strf("{}?{};{};{};{}", piece->texture, x0, y0, x1, y1);
+  if (auto found = m_opaquePieces.ptr(key))
+    return *found;
+
+  bool opaque = false;
+  if (auto image = Root::singleton().assets()->tryImage(AssetPath(piece->texture))) {
+    if (x0 >= 0 && y0 >= 0 && x1 <= (int)image->width() && y1 <= (int)image->height()) {
+      if (image->pixelFormat() == PixelFormat::RGBA32 || image->pixelFormat() == PixelFormat::BGRA32) {
+        opaque = true;
+        unsigned width = image->width();
+        uint8_t const* data = image->data();
+        for (int y = y0; y < y1 && opaque; ++y) {
+          uint8_t const* row = data + (size_t)y * width * 4;
+          for (int x = x0; x < x1; ++x) {
+            if (row[x * 4 + 3] != 255) {
+              opaque = false;
+              break;
+            }
+          }
+        }
+      } else {
+        // Image formats without an alpha channel are fully opaque.
+        opaque = true;
+      }
+    }
+  }
+
+  if (m_opaquePieces.size() > 4096)
+    m_opaquePieces.clear();
+  m_opaquePieces.set(key, opaque);
+  return opaque;
+}
+
+bool TilePainter::parallaxVisibleRects(WorldCamera const& camera, List<RectI>& out, bool* fullCover) const {
+  RectI tileRect = camera.worldTileRect();
+  int w = tileRect.width(), h = tileRect.height();
+  if (w <= 0 || h <= 0 || (uint64_t)w * (uint64_t)h > (1u << 20))
+    return false;
+
+  List<uint8_t> covered((size_t)w * (size_t)h, 0);
+  size_t coveredCount = 0;
+  for (auto const& chunk : m_pendingTerrainChunks) {
+    for (auto const& pos : chunk->opaqueCells) {
+      int cx = pos[0] - tileRect.xMin(), cy = pos[1] - tileRect.yMin();
+      if (cx >= 0 && cy >= 0 && cx < w && cy < h && !covered[(size_t)cy * w + cx]) {
+        covered[(size_t)cy * w + cx] = 1;
+        ++coveredCount;
+      }
+    }
+  }
+  if (coveredCount == 0)
+    return false;
+  if (coveredCount == (size_t)w * (size_t)h) {
+    // Every pixel of the screen is covered by an opaque tile, so everything drawn before the tiles is hidden.
+    if (fullCover)
+      *fullCover = true;
+    return true;
+  }
+
+  // Merge the cells not covered by tiles into rectangles: horizontal runs first, then identical runs on
+  // consecutive rows. Each rectangle is drawn as one clipped parallax quad, so keep the count low.
+  struct Run { int x0, x1, y0, y1; };
+  List<Run> open, finished;
+  for (int cy = 0; cy < h; ++cy) {
+    List<Run> current;
+    for (int cx = 0; cx < w;) {
+      if (covered[(size_t)cy * w + cx]) { ++cx; continue; }
+      int start = cx;
+      while (cx < w && !covered[(size_t)cy * w + cx]) ++cx;
+      current.append({start, cx, cy, cy + 1});
+    }
+    List<Run> nextOpen;
+    for (auto const& run : current) {
+      bool merged = false;
+      for (auto& o : open) {
+        if (o.x0 == run.x0 && o.x1 == run.x1 && o.y1 == cy) {
+          o.y1 = cy + 1;
+          nextOpen.append(o);
+          o.x0 = o.x1 = 0; // consumed
+          merged = true;
+          break;
+        }
+      }
+      if (!merged)
+        nextOpen.append(run);
+    }
+    for (auto const& o : open)
+      if (o.x1 != 0)
+        finished.append(o);
+    open = std::move(nextOpen);
+  }
+  for (auto const& o : open)
+    finished.append(o);
+
+  if (finished.size() > 128)
+    return false;
+
+  Vec2U screenSize = camera.screenSize();
+  float scale = TilePixels * camera.pixelRatio();
+  Vec2F tileMinScreen = camera.tileMinScreen();
+  for (auto const& run : finished) {
+    float fx0 = tileMinScreen[0] + (float)run.x0 * scale;
+    float fx1 = tileMinScreen[0] + (float)run.x1 * scale;
+    float fy0 = tileMinScreen[1] + (float)run.y0 * scale;
+    float fy1 = tileMinScreen[1] + (float)run.y1 * scale;
+    // Pixels whose centers lie inside [f0, f1], kept 1 pixel away from the outer boundary so tile edges
+    // never expose the background behind them.
+    int ix0 = std::max(0, (int)std::ceil(fx0 - 0.5f) + 1);
+    int ix1 = std::min((int)screenSize[0], (int)std::ceil(fx1 - 0.5f) - 1);
+    int iy0 = std::max(0, (int)std::ceil(fy0 - 0.5f) + 1);
+    int iy1 = std::min((int)screenSize[1], (int)std::ceil(fy1 - 0.5f) - 1);
+    if (ix1 > ix0 && iy1 > iy0)
+      out.append(RectI(ix0, iy0, ix1, iy1));
+  }
+  return true;
 }
 
 void TilePainter::produceLiquidPrimitives(HashMap<LiquidId, List<RenderPrimitive>>& primitives, Vec2I const& pos, WorldRenderData const& renderData, String const& renderDirectives) {

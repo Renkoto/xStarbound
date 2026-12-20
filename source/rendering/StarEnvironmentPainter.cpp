@@ -694,7 +694,8 @@ void EnvironmentPainter::renderSky(Vec2F const& screenSize, SkyRenderData const&
 
 // TODO: Fix this to work with decimal zoom levels. Currently, the clouds shake rapidly when interpolating between zoom levels.
 void EnvironmentPainter::renderParallaxLayers(
-    Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky, bool gpuTimers) {
+    Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky, bool gpuTimers,
+    List<RectI> const* visibleScreenRects) {
 
   // Note: the "parallax space" referenced below is a grid where the scale of each cell is the size of the parallax image
 
@@ -873,7 +874,35 @@ void EnvironmentPainter::renderParallaxLayers(
                 }
               }
             }
-            pendingLayer.quads.append(PendingQuad{std::move(texture), drawRect, quadSub, drawColor, lightMapMultiplier});
+            PendingQuad quad{texture, drawRect, quadSub, drawColor, lightMapMultiplier};
+            if (visibleScreenRects) {
+              // Tiles are drawn on top of every parallax layer, so only keep the parts of the quad that are
+              // not covered by an opaque tile.
+              int qx0 = std::max(0, (int)std::ceil(drawRect.xMin() - 0.5f));
+              int qx1 = std::min((int)screenSize[0], (int)std::ceil(drawRect.xMax() - 0.5f));
+              int qy0 = std::max(0, (int)std::ceil(drawRect.yMin() - 0.5f));
+              int qy1 = std::min((int)screenSize[1], (int)std::ceil(drawRect.yMax() - 0.5f));
+              if (qx1 <= qx0 || qy1 <= qy0)
+                continue;
+              double invPixelRatio = 1.0 / (double)pixelRatio;
+              for (RectI const& vis : *visibleScreenRects) {
+                int rx0 = std::max(qx0, vis.xMin()), rx1 = std::min(qx1, vis.xMax());
+                int ry0 = std::max(qy0, vis.yMin()), ry1 = std::min(qy1, vis.yMax());
+                if (rx1 <= rx0 || ry1 <= ry0)
+                  continue;
+                double u0 = (double)quad.uv.min()[0] + ((double)rx0 - (double)quad.screen.min()[0]) * invPixelRatio;
+                double u1 = (double)quad.uv.min()[0] + ((double)rx1 - (double)quad.screen.min()[0]) * invPixelRatio;
+                double v0 = (double)quad.uv.min()[1] + ((double)ry0 - (double)quad.screen.min()[1]) * invPixelRatio;
+                double v1 = (double)quad.uv.min()[1] + ((double)ry1 - (double)quad.screen.min()[1]) * invPixelRatio;
+                pendingLayer.quads.append(PendingQuad{quad.texture,
+                    RectF((float)rx0, (float)ry0, (float)rx1, (float)ry1),
+                    RectF(Vec2F((float)u0, (float)v0), Vec2F((float)u1, (float)v1)),
+                    quad.color,
+                    quad.lightMapMultiplier});
+              }
+            } else {
+              pendingLayer.quads.append(std::move(quad));
+            }
           }
         }
       }
