@@ -2,6 +2,7 @@
 #include "StarCasting.hpp"
 #include "StarJsonExtra.hpp"
 #include "StarLogging.hpp"
+#include <cstring>
 
 namespace Star {
 
@@ -832,10 +833,13 @@ void OpenGl20Renderer::setEffectTexture(String const& textureName, Image const& 
 
   if (!ptr->textureValue || ptr->textureValue->textureId == 0) {
     ptr->textureValue = createGlTexture(image, ptr->textureAddressing, ptr->textureFiltering);
-  } else {
+    ptr->uploadedImage = image;
+  } else if (!sameImageData(ptr->uploadedImage, image)) {
     glBindTexture(GL_TEXTURE_2D, ptr->textureValue->textureId);
     ptr->textureValue->textureSize = image.size();
-    uploadTextureImage(image.pixelFormat(), image.size(), image.data());
+    if (!image.empty())
+      uploadTextureImage(image.pixelFormat(), image.size(), image.data());
+    ptr->uploadedImage = image;
   }
 
   if (ptr->textureSizeUniform != -1) {
@@ -850,12 +854,17 @@ void OpenGl20Renderer::setTexture(String const& textureName, Image const& image)
     auto tex = createGlTexture(image, TextureAddressing::Clamp, TextureFiltering::Nearest);
     m_textures[textureName] = tex;
     ptr = m_textures.ptr(textureName);
+    m_uploadedImages[textureName] = image;
   } else {
     flushImmediatePrimitives();
-    glBindTexture(GL_TEXTURE_2D, (*ptr)->textureId);
-    (*ptr)->textureSize = image.size();
-    if (!image.empty())
-      uploadTextureImage(image.pixelFormat(), image.size(), image.data());
+    auto& uploaded = m_uploadedImages[textureName];
+    if (!sameImageData(uploaded, image)) {
+      glBindTexture(GL_TEXTURE_2D, (*ptr)->textureId);
+      (*ptr)->textureSize = image.size();
+      if (!image.empty())
+        uploadTextureImage(image.pixelFormat(), image.size(), image.data());
+      uploaded = image;
+    }
   }
 
   if (m_currentEffect) {
@@ -1531,6 +1540,15 @@ bool OpenGl20Renderer::logGlErrorSummary(String prefix) {
     return true;
   }
   return false;
+}
+
+bool OpenGl20Renderer::sameImageData(Image const& a, Image const& b) {
+  if (a.empty() != b.empty() || a.size() != b.size() || a.pixelFormat() != b.pixelFormat())
+    return false;
+  if (a.empty())
+    return true;
+  size_t bytes = (size_t)a.width() * (size_t)a.height() * (size_t)a.bytesPerPixel();
+  return std::memcmp(a.data(), b.data(), bytes) == 0;
 }
 
 void OpenGl20Renderer::uploadTextureImage(PixelFormat pixelFormat, Vec2U size, uint8_t const* data) {

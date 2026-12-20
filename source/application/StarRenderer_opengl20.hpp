@@ -174,6 +174,8 @@ private:
     TextureFiltering textureFiltering = TextureFiltering::Linear;
     GLint textureSizeUniform = -1;
     RefPtr<GlLoneTexture> textureValue;
+    // Last image uploaded to textureValue, so an unchanged image is not uploaded again.
+    Image uploadedImage;
   };
 
   struct GlFrameBuffer : RefCounter {
@@ -247,6 +249,7 @@ private:
   };
 
   static bool logGlErrorSummary(String prefix);
+  static bool sameImageData(Image const& a, Image const& b);
   static void uploadTextureImage(PixelFormat pixelFormat, Vec2U size, uint8_t const* data);
   static void parseGlTextureFormat(Maybe<String> const& explicitFormat, bool hdr, bool alpha, GLenum& internalFormat, GLenum& format, GLenum& type);
   static void uploadUniformValue(GLint loc, RenderEffectParameter const& value);
@@ -293,6 +296,8 @@ private:
   StringMap<RenderEffectParameter> m_globalParameters;
 
   StringMap<RefPtr<GlLoneTexture>> m_textures;
+  // Last image uploaded to each shared texture, so an unchanged image is not uploaded again.
+  StringMap<Image> m_uploadedImages;
   StringMap<RefPtr<GlFrameBuffer>> m_frameBuffers;
 
   void collectGpuTimers();
