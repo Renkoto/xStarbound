@@ -25,7 +25,7 @@ public:
   void renderBackOrbiters(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky);
   void renderPlanetHorizon(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky);
   void renderFrontOrbiters(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky);
-  void renderSky(Vec2F const& screenSize, SkyRenderData const& sky);
+  void renderSky(Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects = nullptr);
 
   void renderParallaxLayers(Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky, bool gpuTimers = false,
       List<RectI> const* visibleScreenRects = nullptr);

@@ -662,7 +662,7 @@ void EnvironmentPainter::renderFrontOrbiters(float pixelRatio, Vec2F const& scre
   m_renderer->flush();
 }
 
-void EnvironmentPainter::renderSky(Vec2F const& screenSize, SkyRenderData const& sky) {
+void EnvironmentPainter::renderSky(Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects) {
   auto& primitives = m_renderer->immediatePrimitives();
   Vec4B topColor = sky.topRectColor.toRgba();
   Vec4B bottomColor = sky.bottomRectColor.toRgba();
@@ -670,11 +670,35 @@ void EnvironmentPainter::renderSky(Vec2F const& screenSize, SkyRenderData const&
   // A sky with zero alpha blends nothing; do not draw it. A fully opaque sky replaces every pixel,
   // so it needs no read of the destination.
   if (topColor[3] != 0 || bottomColor[3] != 0) {
-    primitives.emplace_back(std::in_place_type_t<RenderQuad>(), TexturePtr(),
-        RenderVertex{Vec2F(0, 0), Vec2F(), bottomColor, 0.0f},
-        RenderVertex{Vec2F(screenSize[0], 0), Vec2F(), bottomColor, 0.0f},
-        RenderVertex{screenSize, Vec2F(), topColor, 0.0f},
-        RenderVertex{Vec2F(0, screenSize[1]), Vec2F(), topColor, 0.0f});
+    // The gradient is linear in y, so a sub-rectangle uses the colours interpolated at its two edges.
+    auto colorAt = [&](int y) -> Vec4B {
+      double t = (double)y / std::max((double)screenSize[1], 1.0);
+      t = std::min(1.0, std::max(0.0, t));
+      int c[4];
+      for (int i = 0; i < 4; ++i)
+        c[i] = (int)std::lround(bottomColor[i] + ((double)topColor[i] - (double)bottomColor[i]) * t);
+      return Vec4B(c[0], c[1], c[2], c[3]);
+    };
+    if (visibleScreenRects) {
+      // Opaque tiles drawn later cover these pixels, so only shade the screen areas they leave visible.
+      for (RectI const& r : *visibleScreenRects) {
+        if (r.xMax() <= r.xMin() || r.yMax() <= r.yMin())
+          continue;
+        Vec4B startColor = colorAt(r.yMin());
+        Vec4B endColor = colorAt(r.yMax());
+        primitives.emplace_back(std::in_place_type_t<RenderQuad>(), TexturePtr(),
+            RenderVertex{Vec2F((float)r.xMin(), (float)r.yMin()), Vec2F(), startColor, 0.0f},
+            RenderVertex{Vec2F((float)r.xMax(), (float)r.yMin()), Vec2F(), startColor, 0.0f},
+            RenderVertex{Vec2F((float)r.xMax(), (float)r.yMax()), Vec2F(), endColor, 0.0f},
+            RenderVertex{Vec2F((float)r.xMin(), (float)r.yMax()), Vec2F(), endColor, 0.0f});
+      }
+    } else {
+      primitives.emplace_back(std::in_place_type_t<RenderQuad>(), TexturePtr(),
+          RenderVertex{Vec2F(0, 0), Vec2F(), bottomColor, 0.0f},
+          RenderVertex{Vec2F(screenSize[0], 0), Vec2F(), bottomColor, 0.0f},
+          RenderVertex{screenSize, Vec2F(), topColor, 0.0f},
+          RenderVertex{Vec2F(0, screenSize[1]), Vec2F(), topColor, 0.0f});
+    }
     bool opaque = topColor[3] == 255 && bottomColor[3] == 255;
     if (opaque)
       m_renderer->setBlendModeOverride(BlendMode::Replace);

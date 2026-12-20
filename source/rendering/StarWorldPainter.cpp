@@ -369,7 +369,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
     }
     if (el.sky) {
       gpuMark("sky");
-      m_environmentPainter->renderSky(screenSizeF, renderData.skyRenderData);
+      m_environmentPainter->renderSky(screenSizeF, renderData.skyRenderData, parallaxTileOcclusion ? &parallaxVisible : nullptr);
     }
     if (el.frontOrbiters) {
       gpuMark("frontOrbiters");
