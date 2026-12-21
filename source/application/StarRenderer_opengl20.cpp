@@ -946,11 +946,22 @@ void OpenGl20Renderer::collectGpuTimers() {
   auto finishCollectingFrame = [this]() {
     if (m_gpuCollectingFrame.stages.empty())
       return;
-    // Keep the three slowest frames of the window.
-    m_gpuWorstFrames.append(std::move(m_gpuCollectingFrame));
-    m_gpuWorstFrames.sort([](GpuWorstFrame const& a, GpuWorstFrame const& b) { return a.total > b.total; });
-    if (m_gpuWorstFrames.size() > 3)
-      m_gpuWorstFrames.resize(3);
+    // Keep the three slowest frames of the window in fixed slots.
+    size_t slot = m_gpuWorstCount;
+    if (m_gpuWorstCount < 3) {
+      ++m_gpuWorstCount;
+    } else {
+      slot = 0;
+      for (size_t i = 1; i < 3; ++i) {
+        if (m_gpuWorstFrames[i].total < m_gpuWorstFrames[slot].total)
+          slot = i;
+      }
+      if (m_gpuCollectingFrame.total <= m_gpuWorstFrames[slot].total) {
+        m_gpuCollectingFrame = GpuWorstFrame();
+        return;
+      }
+    }
+    m_gpuWorstFrames[slot] = std::move(m_gpuCollectingFrame);
     m_gpuCollectingFrame = GpuWorstFrame();
   };
 
@@ -1008,21 +1019,30 @@ void OpenGl20Renderer::collectGpuTimers() {
         maxReport += strf("{}: {:.2f} ms, ", name, stageMax);
     }
     Logger::info("GPU stage maxima (over {} frames): {}", m_gpuTimerFrames, maxReport.empty() ? String("all below 0.3 ms") : maxReport);
-    for (auto const& frame : m_gpuWorstFrames) {
-      auto stages = frame.stages;
-      stages.sort([](pair<String, double> const& a, pair<String, double> const& b) { return a.second > b.second; });
+    for (size_t f = 0; f < m_gpuWorstCount; ++f) {
+      GpuWorstFrame const& frame = m_gpuWorstFrames[f];
+      size_t count = frame.stages.size();
+      List<bool> used(count, false);
       String stageReport;
-      for (size_t i = 0; i < stages.size() && i < 6; ++i) {
-        if (stages[i].second < 0.2)
+      for (size_t n = 0; n < 6; ++n) {
+        size_t best = count;
+        for (size_t i = 0; i < count; ++i) {
+          if (!used[i] && (best == count || frame.stages[i].second > frame.stages[best].second))
+            best = i;
+        }
+        if (best == count || frame.stages[best].second < 0.2)
           break;
-        stageReport += strf("{} {:.2f}, ", stages[i].first, stages[i].second);
+        used[best] = true;
+        stageReport += strf("{} {:.2f}, ", frame.stages[best].first, frame.stages[best].second);
       }
       Logger::info("GPU slow frame: {:.2f} ms named total [{}]", frame.total, stageReport);
     }
 
     m_gpuTimerTotals.clear();
     m_gpuTimerMaxes.clear();
-    m_gpuWorstFrames.clear();
+    for (auto& frame : m_gpuWorstFrames)
+      frame = GpuWorstFrame();
+    m_gpuWorstCount = 0;
     m_gpuTimerOrder.clear();
     m_gpuTimerFrames = 0;
     m_gpuFrameTotalMs = 0;

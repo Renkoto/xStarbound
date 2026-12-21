@@ -321,7 +321,8 @@ private:
   StringMap<double> m_gpuTimerTotals;
   // Slowest stage times seen in the current report window, and the slowest whole frames with their stage breakdown.
   StringMap<double> m_gpuTimerMaxes;
-  List<GpuWorstFrame> m_gpuWorstFrames;
+  GpuWorstFrame m_gpuWorstFrames[3];
+  size_t m_gpuWorstCount = 0;
   GpuWorstFrame m_gpuCollectingFrame;
   unsigned m_gpuFrameIndex = 0;
   unsigned m_gpuCollectingFrameIndex = 0;
