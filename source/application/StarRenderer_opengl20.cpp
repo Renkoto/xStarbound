@@ -906,7 +906,7 @@ void OpenGl20Renderer::gpuTimerMark(String const& name) {
 
   if (m_gpuActiveQuery) {
     glEndQuery(GL_TIME_ELAPSED);
-    m_gpuPendingQueries.append({m_gpuActiveName, m_gpuActiveQuery});
+    m_gpuPendingQueries.append({m_gpuActiveName, m_gpuActiveQuery, m_gpuActiveFrame});
     m_gpuActiveQuery = 0;
   }
 
@@ -920,6 +920,7 @@ void OpenGl20Renderer::gpuTimerMark(String const& name) {
   }
   m_gpuActiveQuery = m_gpuFreeQueries.takeLast();
   m_gpuActiveName = name;
+  m_gpuActiveFrame = m_gpuFrameIndex;
   glBeginQuery(GL_TIME_ELAPSED, m_gpuActiveQuery);
 }
 
@@ -942,18 +943,49 @@ void OpenGl20Renderer::collectGpuTimers() {
   if (m_gpuPendingQueries.empty() && !m_gpuActiveQuery && m_gpuFrameSamples == 0 && m_gpuTimerOrder.empty() && !m_gpuFramePending)
     return;
 
+  auto finishCollectingFrame = [this]() {
+    if (m_gpuCollectingFrame.stages.empty())
+      return;
+    // Keep the three slowest frames of the window.
+    m_gpuWorstFrames.append(std::move(m_gpuCollectingFrame));
+    m_gpuWorstFrames.sort([](GpuWorstFrame const& a, GpuWorstFrame const& b) { return a.total > b.total; });
+    if (m_gpuWorstFrames.size() > 3)
+      m_gpuWorstFrames.resize(3);
+    m_gpuCollectingFrame = GpuWorstFrame();
+  };
+
   while (!m_gpuPendingQueries.empty()) {
     auto& front = m_gpuPendingQueries.first();
     GLuint available = 0;
-    glGetQueryObjectuiv(front.second, GL_QUERY_RESULT_AVAILABLE, &available);
+    glGetQueryObjectuiv(front.query, GL_QUERY_RESULT_AVAILABLE, &available);
     if (!available)
       break;
     GLuint nanoseconds = 0;
-    glGetQueryObjectuiv(front.second, GL_QUERY_RESULT, &nanoseconds);
-    if (!m_gpuTimerTotals.contains(front.first))
-      m_gpuTimerOrder.append(front.first);
-    m_gpuTimerTotals[front.first] += nanoseconds / 1.0e6;
-    m_gpuFreeQueries.append(front.second);
+    glGetQueryObjectuiv(front.query, GL_QUERY_RESULT, &nanoseconds);
+    double ms = nanoseconds / 1.0e6;
+    if (!m_gpuTimerTotals.contains(front.name))
+      m_gpuTimerOrder.append(front.name);
+    m_gpuTimerTotals[front.name] += ms;
+    double& stageMax = m_gpuTimerMaxes[front.name];
+    stageMax = std::max(stageMax, ms);
+
+    if (front.frame != m_gpuCollectingFrameIndex) {
+      finishCollectingFrame();
+      m_gpuCollectingFrameIndex = front.frame;
+    }
+    bool found = false;
+    for (auto& stage : m_gpuCollectingFrame.stages) {
+      if (stage.first == front.name) {
+        stage.second += ms;
+        found = true;
+        break;
+      }
+    }
+    if (!found)
+      m_gpuCollectingFrame.stages.append({front.name, ms});
+    m_gpuCollectingFrame.total += ms;
+
+    m_gpuFreeQueries.append(front.query);
     m_gpuPendingQueries.eraseAt(0);
   }
 
@@ -967,7 +999,30 @@ void OpenGl20Renderer::collectGpuTimers() {
     }
     String frameReport = m_gpuFrameSamples > 0 ? strf("frameAll: {:.2f} ms, ", m_gpuFrameTotalMs / m_gpuFrameSamples) : String();
     Logger::info("GPU stage times (average over {} frames): {}{}total: {:.2f} ms", m_gpuTimerFrames, report, frameReport, total);
+
+    // Spikes are invisible in the averages, so also report the slowest frames and the slowest single stage times.
+    String maxReport;
+    for (auto const& name : m_gpuTimerOrder) {
+      double stageMax = m_gpuTimerMaxes.value(name, 0.0);
+      if (stageMax >= 0.3)
+        maxReport += strf("{}: {:.2f} ms, ", name, stageMax);
+    }
+    Logger::info("GPU stage maxima (over {} frames): {}", m_gpuTimerFrames, maxReport.empty() ? String("all below 0.3 ms") : maxReport);
+    for (auto const& frame : m_gpuWorstFrames) {
+      auto stages = frame.stages;
+      stages.sort([](pair<String, double> const& a, pair<String, double> const& b) { return a.second > b.second; });
+      String stageReport;
+      for (size_t i = 0; i < stages.size() && i < 6; ++i) {
+        if (stages[i].second < 0.2)
+          break;
+        stageReport += strf("{} {:.2f}, ", stages[i].first, stages[i].second);
+      }
+      Logger::info("GPU slow frame: {:.2f} ms named total [{}]", frame.total, stageReport);
+    }
+
     m_gpuTimerTotals.clear();
+    m_gpuTimerMaxes.clear();
+    m_gpuWorstFrames.clear();
     m_gpuTimerOrder.clear();
     m_gpuTimerFrames = 0;
     m_gpuFrameTotalMs = 0;
@@ -1210,8 +1265,10 @@ void OpenGl20Renderer::startFrame() {
     }
   }
 
-  if (m_gpuTimersEnabled)
+  if (m_gpuTimersEnabled) {
+    ++m_gpuFrameIndex;
     gpuTimerMark("clears");
+  }
 
   if (m_scissorRect)
     glDisable(GL_SCISSOR_TEST);

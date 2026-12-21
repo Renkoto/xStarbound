@@ -306,9 +306,25 @@ private:
   bool m_gpuTimersUnsupportedLogged = false;
   GLuint m_gpuActiveQuery = 0;
   String m_gpuActiveName;
-  List<pair<String, GLuint>> m_gpuPendingQueries;
+  unsigned m_gpuActiveFrame = 0;
+  struct GpuPendingQuery {
+    String name;
+    GLuint query;
+    unsigned frame;
+  };
+  struct GpuWorstFrame {
+    double total = 0;
+    List<pair<String, double>> stages;
+  };
+  List<GpuPendingQuery> m_gpuPendingQueries;
   List<GLuint> m_gpuFreeQueries;
   StringMap<double> m_gpuTimerTotals;
+  // Slowest stage times seen in the current report window, and the slowest whole frames with their stage breakdown.
+  StringMap<double> m_gpuTimerMaxes;
+  List<GpuWorstFrame> m_gpuWorstFrames;
+  GpuWorstFrame m_gpuCollectingFrame;
+  unsigned m_gpuFrameIndex = 0;
+  unsigned m_gpuCollectingFrameIndex = 0;
   List<String> m_gpuTimerOrder;
   unsigned m_gpuTimerFrames = 0;
   // Timestamps around the whole GL work of a frame, including work outside the named stages.
