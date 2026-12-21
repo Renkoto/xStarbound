@@ -439,6 +439,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
       configuration->get("debrisEighthResMinRatio").optFloat().value(1.0f));
   m_environmentPainter->setDebugStats(configuration->get("gpuTimers").optBool().value(false));
   m_environmentPainter->setParallaxTrim(configuration->get("parallaxTrim").optBool().value(true));
+  m_environmentPainter->setParallaxOpaqueReplace(configuration->get("parallaxOpaqueReplace").optBool().value(true));
   gpuMark("parallax");
   if (el.parallax && !renderData.parallaxLayers.empty() && !fullTileCover)
     m_environmentPainter->renderParallaxLayers(m_parallaxWorldPosition, m_camera, renderData.parallaxLayers, renderData.skyRenderData,

@@ -34,6 +34,7 @@ public:
 
   // Crop parallax quads to the non-transparent part of their images (same picture, less fill).
   void setParallaxTrim(bool trim);
+  void setParallaxOpaqueReplace(bool enabled);
   void setDebugStats(bool enabled);
   void setDebrisHalfRes(bool enabled, float minRatio, bool quarterEnabled = false, float quarterMinRatio = 1.0f,
       bool eighthEnabled = false, float eighthMinRatio = 1.0f);
@@ -99,6 +100,7 @@ private:
 
   double m_timer;
   bool m_parallaxTrim = true;
+  bool m_parallaxOpaqueReplace = true;
   bool m_debugStats = false;
   size_t m_debrisStatFrames = 0;
   size_t m_debrisStatGenerated = 0;
@@ -107,6 +109,7 @@ private:
 
   size_t m_parallaxStatFrames = 0;
   double m_parallaxStatArea = 0;
+  double m_parallaxStatReplaceArea = 0;
   size_t m_parallaxStatQuads = 0;
   size_t m_parallaxStatLayers = 0;
   bool m_debrisHalfRes = false;
