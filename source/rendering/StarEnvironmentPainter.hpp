@@ -22,11 +22,19 @@ public:
 
   void renderStars(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky);
   void renderDebrisFields(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky);
-  void renderBackOrbiters(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky);
+  void renderBackOrbiters(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects = nullptr);
   void renderPlanetHorizon(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky);
   void renderFrontOrbiters(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects = nullptr);
   void renderSky(Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects = nullptr);
 
+  // Optional first step of renderParallaxLayers: computes the visible quads so that parallaxOpaqueRects()
+  // can be used to skip hidden sky. renderParallaxLayers then draws the plan. Call clearParallaxPlan() at
+  // the start of a frame so a plan that was not drawn is never reused.
+  void planParallaxLayers(Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky, bool gpuTimers = false,
+      List<RectI> const* visibleScreenRects = nullptr);
+  void clearParallaxPlan();
+  // Screen rects (x/y min inclusive, max exclusive) that the planned parallax layers cover with fully opaque pixels.
+  List<RectI> const& parallaxOpaqueRects() const { return m_parallaxOccluders; }
   void renderParallaxLayers(Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky, bool gpuTimers = false,
       List<RectI> const* visibleScreenRects = nullptr);
 
@@ -99,6 +107,23 @@ private:
 
   double m_timer;
   bool m_parallaxTrim = true;
+  struct ParallaxPendingQuad {
+    TexturePtr texture;
+    RectF screen;
+    RectF uv;
+    Vec4B color;
+    float lightMapMultiplier;
+  };
+  struct ParallaxPendingLayer {
+    List<ParallaxPendingQuad> quads;
+    List<ParallaxPendingQuad> visible;
+    List<RectI> opaque; // Screen rects (xMin..xMax, yMin..yMax, exclusive) that are fully opaque.
+    String timerName;
+  };
+  List<ParallaxPendingLayer> m_parallaxPlan;
+  List<RectI> m_parallaxOccluders;
+  size_t m_parallaxPlanLayers = 0;
+  bool m_parallaxPlanned = false;
   bool m_debugStats = false;
   size_t m_debrisStatFrames = 0;
   size_t m_debrisStatGenerated = 0;

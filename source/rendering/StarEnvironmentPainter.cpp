@@ -650,9 +650,9 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
   }
 }
 
-void EnvironmentPainter::renderBackOrbiters(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky) {
+void EnvironmentPainter::renderBackOrbiters(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects) {
   for (auto const& orbiter : sky.backOrbiters(screenSize / pixelRatio))
-    drawOrbiter(pixelRatio, screenSize, sky, orbiter);
+    drawOrbiter(pixelRatio, screenSize, sky, orbiter, visibleScreenRects);
 
   m_renderer->flush();
 }
@@ -783,38 +783,35 @@ void EnvironmentPainter::renderSky(Vec2F const& screenSize, SkyRenderData const&
 }
 
 // TODO: Fix this to work with decimal zoom levels. Currently, the clouds shake rapidly when interpolating between zoom levels.
-void EnvironmentPainter::renderParallaxLayers(
+void EnvironmentPainter::clearParallaxPlan() {
+  m_parallaxPlan.clear();
+  m_parallaxOccluders.clear();
+  m_parallaxPlanLayers = 0;
+  m_parallaxPlanned = false;
+}
+
+// Works out which parallax quads are visible, without drawing anything. Run before the sky so that
+// the sky can skip the screen areas an opaque parallax layer will cover.
+void EnvironmentPainter::planParallaxLayers(
     Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky, bool gpuTimers,
     List<RectI> const* visibleScreenRects) {
 
   // Note: the "parallax space" referenced below is a grid where the scale of each cell is the size of the parallax image
 
-  auto& primitives = m_renderer->immediatePrimitives();
+  clearParallaxPlan();
+  m_parallaxPlanned = true;
 
   checkReloaded();
 
-  struct PendingQuad {
-    TexturePtr texture;
-    RectF screen;
-    RectF uv;
-    Vec4B color;
-    float lightMapMultiplier;
-  };
-  struct PendingLayer {
-    List<PendingQuad> quads;
-    List<PendingQuad> visible;
-    List<RectI> opaque; // Screen rects (xMin..xMax, yMin..yMax, exclusive) that are fully opaque.
-    String timerName;
-  };
+  using PendingQuad = ParallaxPendingQuad;
+  using PendingLayer = ParallaxPendingLayer;
   // Nothing to draw when tiles cover the whole screen: every parallax pixel would be hidden.
   if (visibleScreenRects && visibleScreenRects->empty())
     return;
 
-  List<PendingLayer> pending;
+  auto& pending = m_parallaxPlan;
   Vec2F screenSize = Vec2F(camera.screenSize());
 
-  double parallaxFrameArea = 0;
-  size_t parallaxFrameQuads = 0;
   size_t parallaxFrameLayers = 0;
 
   size_t layerIndex = 0;
@@ -1013,7 +1010,7 @@ void EnvironmentPainter::renderParallaxLayers(
   // Clip every quad against the opaque screen areas of the layers above it, so hidden pixels are
   // not shaded or blended at all. Then draw the layers in the original (back to front) order.
   constexpr size_t MaxPieces = 32;
-  List<RectI> occluders;
+  auto& occluders = m_parallaxOccluders;
   for (size_t li = pending.size(); li-- > 0;) {
     auto& layer = pending[li];
     for (auto const& quad : layer.quads) {
@@ -1086,7 +1083,22 @@ void EnvironmentPainter::renderParallaxLayers(
     }
   }
 
-  for (auto& layer : pending) {
+  m_parallaxPlanLayers = parallaxFrameLayers;
+}
+
+void EnvironmentPainter::renderParallaxLayers(
+    Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky, bool gpuTimers,
+    List<RectI> const* visibleScreenRects) {
+  if (!m_parallaxPlanned)
+    planParallaxLayers(parallaxWorldPosition, camera, layers, sky, gpuTimers, visibleScreenRects);
+
+  auto& primitives = m_renderer->immediatePrimitives();
+  Vec2F screenSize = Vec2F(camera.screenSize());
+  double parallaxFrameArea = 0;
+  size_t parallaxFrameQuads = 0;
+  size_t parallaxFrameLayers = m_parallaxPlanLayers;
+
+  for (auto& layer : m_parallaxPlan) {
     if (gpuTimers)
       m_renderer->gpuTimerMark(layer.timerName);
     for (auto& quad : layer.visible) {
@@ -1116,6 +1128,7 @@ void EnvironmentPainter::renderParallaxLayers(
   }
 
   m_renderer->flush();
+  clearParallaxPlan();
 }
 
 void EnvironmentPainter::cleanup(int64_t textureTimeout) {
@@ -1226,7 +1239,11 @@ void EnvironmentPainter::drawOrbiter(float pixelRatio, Vec2F const& screenSize, 
     // Skip the sun (and its rays) entirely when it contributes nothing.
     if (alpha <= 0.0f)
       return;
+    if (m_debugStats)
+      m_renderer->gpuTimerMark("rays");
     drawRays(pixelRatio, sky, position, std::max(screenSize[0], screenSize[1]), m_timer, sky.skyAlpha, screenSize, visibleScreenRects);
+    if (m_debugStats)
+      m_renderer->gpuTimerMark("sunSprite");
   }
 
   TexturePtr texture = m_textureGroup->loadTexture(orbiter.image);
@@ -1237,11 +1254,33 @@ void EnvironmentPainter::drawOrbiter(float pixelRatio, Vec2F const& screenSize, 
   RectF renderRect = RectF::withCenter(position, texSize * orbiter.scale * pixelRatio);
   Vec4B renderColor = Vec4B(255, 255, 255, 255 * alpha);
 
+  Vec2F c0 = renderMatrix.transformVec2(renderRect.min());
+  Vec2F c1 = renderMatrix.transformVec2(Vec2F{renderRect.xMax(), renderRect.yMin()});
+  Vec2F c2 = renderMatrix.transformVec2(renderRect.max());
+  Vec2F c3 = renderMatrix.transformVec2(Vec2F{renderRect.xMin(), renderRect.yMax()});
+
+  // Skip the sprite when none of the screen areas left visible touches its bounds.
+  if (visibleScreenRects && !visibleScreenRects->empty()) {
+    float bx0 = std::min(std::min(c0[0], c1[0]), std::min(c2[0], c3[0]));
+    float bx1 = std::max(std::max(c0[0], c1[0]), std::max(c2[0], c3[0]));
+    float by0 = std::min(std::min(c0[1], c1[1]), std::min(c2[1], c3[1]));
+    float by1 = std::max(std::max(c0[1], c1[1]), std::max(c2[1], c3[1]));
+    bool touches = false;
+    for (RectI const& r : *visibleScreenRects) {
+      if (bx1 > (float)r.xMin() && bx0 < (float)r.xMax() && by1 > (float)r.yMin() && by0 < (float)r.yMax()) {
+        touches = true;
+        break;
+      }
+    }
+    if (!touches)
+      return;
+  }
+
   m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), std::move(texture),
-      renderMatrix.transformVec2(renderRect.min()), Vec2F(0, 0),
-      renderMatrix.transformVec2(Vec2F{renderRect.xMax(), renderRect.yMin()}), Vec2F(texSize[0], 0),
-      renderMatrix.transformVec2(renderRect.max()), Vec2F(texSize[0], texSize[1]),
-      renderMatrix.transformVec2(Vec2F{renderRect.xMin(), renderRect.yMax()}), Vec2F(0, texSize[1]),
+      c0, Vec2F(0, 0),
+      c1, Vec2F(texSize[0], 0),
+      c2, Vec2F(texSize[0], texSize[1]),
+      c3, Vec2F(0, texSize[1]),
       renderColor, 0.0f);
 }
 

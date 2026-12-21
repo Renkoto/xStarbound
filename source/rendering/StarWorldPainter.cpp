@@ -350,7 +350,81 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
     m_renderer->setGlobalEffectParameter("moonVisible", moonVisible);
   }
 
-  if (!fullTileCover) {
+  // Plan the parallax layers first: the screen areas covered by an opaque parallax pixel hide everything
+  // drawn before it (sky, orbiters and rays), so those are only drawn where they stay visible.
+  if (el.parallax) {
+    auto parallaxDelta = m_camera.worldGeometry().diff(m_camera.centerWorldPosition(), m_previousCameraCenter);
+    if (parallaxDelta.magnitude() > 10)
+      m_parallaxWorldPosition = m_camera.centerWorldPosition();
+    else
+      m_parallaxWorldPosition += parallaxDelta;
+    m_parallaxWorldPosition[1] = m_camera.centerWorldPosition()[1];
+  }
+  m_previousCameraCenter = m_camera.centerWorldPosition();
+
+  bool gpuTimersParallax = gpuTimers && configuration->get("gpuTimersParallax").optBool().value(false);
+  m_environmentPainter->setDebugStats(configuration->get("gpuTimers").optBool().value(false));
+  m_environmentPainter->setParallaxTrim(configuration->get("parallaxTrim").optBool().value(true));
+  m_environmentPainter->clearParallaxPlan();
+  bool parallaxPlanned = el.parallax && !renderData.parallaxLayers.empty() && !fullTileCover;
+  if (parallaxPlanned)
+    m_environmentPainter->planParallaxLayers(m_parallaxWorldPosition, m_camera, renderData.parallaxLayers, renderData.skyRenderData,
+        gpuTimersParallax, parallaxTileOcclusion ? &parallaxVisible : nullptr);
+
+  // Screen areas where the sky can still be seen: not under an opaque tile and not under an opaque parallax pixel.
+  List<RectI> skyVisible;
+  bool skyRectsActive = parallaxTileOcclusion;
+  bool skyHidden = false;
+  if (parallaxPlanned && m_skyOcclusionAllowed && !fancyLighting && !m_environmentPainter->parallaxOpaqueRects().empty() && configuration->get("skyParallaxOcclusion").optBool().value(true)) {
+    Vec2U camScreen = m_camera.screenSize();
+    List<RectI> pieces;
+    if (parallaxTileOcclusion)
+      pieces = parallaxVisible;
+    else
+      pieces.append(RectI(0, 0, (int)camScreen[0], (int)camScreen[1]));
+
+    constexpr size_t MaxSkyPieces = 64;
+    bool ok = true;
+    for (RectI const& occ : m_environmentPainter->parallaxOpaqueRects()) {
+      List<RectI> next;
+      for (RectI const& r : pieces) {
+        if (occ.xMax() <= r.xMin() || occ.xMin() >= r.xMax() || occ.yMax() <= r.yMin() || occ.yMin() >= r.yMax()) {
+          next.append(r);
+          continue;
+        }
+        if (occ.xMin() > r.xMin())
+          next.append(RectI(r.xMin(), r.yMin(), occ.xMin(), r.yMax()));
+        if (occ.xMax() < r.xMax())
+          next.append(RectI(occ.xMax(), r.yMin(), r.xMax(), r.yMax()));
+        int bx0 = std::max(r.xMin(), occ.xMin());
+        int bx1 = std::min(r.xMax(), occ.xMax());
+        if (bx1 > bx0) {
+          if (occ.yMin() > r.yMin())
+            next.append(RectI(bx0, r.yMin(), bx1, occ.yMin()));
+          if (occ.yMax() < r.yMax())
+            next.append(RectI(bx0, occ.yMax(), bx1, r.yMax()));
+        }
+      }
+      pieces = std::move(next);
+      if (pieces.size() > MaxSkyPieces) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) {
+      if (pieces.empty()) {
+        skyHidden = true;
+      } else {
+        skyVisible = std::move(pieces);
+        skyRectsActive = true;
+      }
+    }
+  }
+  List<RectI> const* skyRects = nullptr;
+  if (skyRectsActive)
+    skyRects = skyVisible.empty() ? &parallaxVisible : &skyVisible;
+
+  if (!fullTileCover && !skyHidden) {
     if (el.stars) {
       gpuMark("stars");
       m_environmentPainter->renderStars(starAndDebrisRatio, screenSizeF, renderData.skyRenderData);
@@ -361,7 +435,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
     }
     if (el.backOrbiters) {
       gpuMark("backOrbiters");
-      m_environmentPainter->renderBackOrbiters(orbiterAndPlanetRatio, screenSizeF, renderData.skyRenderData);
+      m_environmentPainter->renderBackOrbiters(orbiterAndPlanetRatio, screenSizeF, renderData.skyRenderData, skyRects);
     }
     if (el.planetHorizon) {
       gpuMark("horizon");
@@ -369,11 +443,11 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
     }
     if (el.sky) {
       gpuMark("sky");
-      m_environmentPainter->renderSky(screenSizeF, renderData.skyRenderData, parallaxTileOcclusion ? &parallaxVisible : nullptr);
+      m_environmentPainter->renderSky(screenSizeF, renderData.skyRenderData, skyRects);
     }
     if (el.frontOrbiters) {
       gpuMark("frontOrbiters");
-      m_environmentPainter->renderFrontOrbiters(orbiterAndPlanetRatio, screenSizeF, renderData.skyRenderData, parallaxTileOcclusion ? &parallaxVisible : nullptr);
+      m_environmentPainter->renderFrontOrbiters(orbiterAndPlanetRatio, screenSizeF, renderData.skyRenderData, skyRects);
     }
   }
 
@@ -416,16 +490,6 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   // Parallax layers
   m_renderer->setGlobalEffectParameter("renderLayer", 1);
 
-  if (el.parallax) {
-    auto parallaxDelta = m_camera.worldGeometry().diff(m_camera.centerWorldPosition(), m_previousCameraCenter);
-    if (parallaxDelta.magnitude() > 10)
-      m_parallaxWorldPosition = m_camera.centerWorldPosition();
-    else
-      m_parallaxWorldPosition += parallaxDelta;
-    m_parallaxWorldPosition[1] = m_camera.centerWorldPosition()[1];
-  }
-  m_previousCameraCenter = m_camera.centerWorldPosition();
-
   // Debris is drawn at reduced resolution when zoomed in. The view ratio already scales with the screen
   // size (720p at zoom 2 is about 1.375), so the eighth-resolution level is enabled by default from a
   // view ratio of 1.0 and works the same at every resolution; quarter covers lower ratios. Set
@@ -437,13 +501,10 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
       configuration->get("debrisQuarterResMinRatio").optFloat().value(1.0f),
       configuration->get("debrisEighthRes").optBool().value(true),
       configuration->get("debrisEighthResMinRatio").optFloat().value(1.0f));
-  m_environmentPainter->setDebugStats(configuration->get("gpuTimers").optBool().value(false));
-  m_environmentPainter->setParallaxTrim(configuration->get("parallaxTrim").optBool().value(true));
   gpuMark("parallax");
-  if (el.parallax && !renderData.parallaxLayers.empty() && !fullTileCover)
+  if (parallaxPlanned)
     m_environmentPainter->renderParallaxLayers(m_parallaxWorldPosition, m_camera, renderData.parallaxLayers, renderData.skyRenderData,
-        gpuTimers && configuration->get("gpuTimersParallax").optBool().value(false),
-        parallaxTileOcclusion ? &parallaxVisible : nullptr);
+        gpuTimersParallax, parallaxTileOcclusion ? &parallaxVisible : nullptr);
 
   m_renderer->flush();
   gpuMark("postParallax");

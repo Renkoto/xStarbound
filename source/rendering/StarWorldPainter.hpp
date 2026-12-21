@@ -57,7 +57,12 @@ public:
       function<void(RenderStage)> stageCallback = {});
   void adjustLighting(WorldRenderData& renderData, Maybe<Vec3F> const& lightMultiplier = {});
 
+  // Allow skipping sky, orbiters and rays under opaque parallax pixels. Turn off while a shader that reads the
+  // sky runs (the "preWorld" stage).
+  void setSkyOcclusion(bool allowed) { m_skyOcclusionAllowed = allowed; }
+
 private:
+  bool m_skyOcclusionAllowed = true;
   void renderParticles(WorldRenderData& renderData, Particle::Layer layer, Directives const& renderDirectives = Directives());
   void renderBars(WorldRenderData& renderData, Directives const& renderDirectives = Directives());
 

@@ -508,6 +508,9 @@ void ClientApplication::render() {
       // Without an active post-process layer nothing reads the world frame buffer, so draw the world
       // straight to the screen and skip the full-screen copy back.
       renderer->setWorldDirectToScreen(!hasActivePostProcessLayers());
+      // Shaders that run after the sky read the pixels it drew, so the sky is only skipped where it is hidden
+      // when no such shader is active.
+      m_worldPainter->setSkyOcclusion(!hasActivePostProcessLayers(RenderStage::PreWorld));
       renderer->switchEffectConfig("world");
       auto clientStart = totalStart;
       worldClient->render(m_renderData, TilePainter::BorderTileSize);
@@ -597,10 +600,12 @@ String ClientApplication::preprocessShaderSource(AssetsConstPtr const& assets, S
   return result;
 }
 
-bool ClientApplication::hasActivePostProcessLayers() {
+bool ClientApplication::hasActivePostProcessLayers(Maybe<RenderStage> stage) {
   auto config = m_root->configuration();
   for (auto& layer : m_postProcessLayers) {
     if (layer.passes == 0)
+      continue;
+    if (stage && layer.stage != *stage)
       continue;
     if (layer.group) {
       bool groupEnabled = layer.group->configKey
