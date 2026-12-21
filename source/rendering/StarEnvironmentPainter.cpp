@@ -172,10 +172,6 @@ void EnvironmentPainter::setDebugStats(bool enabled) {
   m_debugStats = enabled;
 }
 
-void EnvironmentPainter::setParallaxOpaqueReplace(bool enabled) {
-  m_parallaxOpaqueReplace = enabled;
-}
-
 void EnvironmentPainter::setParallaxTrim(bool trim) {
   m_parallaxTrim = trim;
 }
@@ -803,13 +799,10 @@ void EnvironmentPainter::renderParallaxLayers(
     RectF uv;
     Vec4B color;
     float lightMapMultiplier;
-    // Quad of a fully opaque layer texture; its fully opaque parts can be drawn without blending.
-    bool opaqueCandidate = false;
   };
   struct PendingLayer {
     List<PendingQuad> quads;
     List<PendingQuad> visible;
-    List<PendingQuad> replace; // Fully opaque pieces of visible quads, drawn without blending.
     List<RectI> opaque; // Screen rects (xMin..xMax, yMin..yMax, exclusive) that are fully opaque.
     String timerName;
   };
@@ -821,7 +814,6 @@ void EnvironmentPainter::renderParallaxLayers(
   Vec2F screenSize = Vec2F(camera.screenSize());
 
   double parallaxFrameArea = 0;
-  double parallaxFrameReplaceArea = 0;
   size_t parallaxFrameQuads = 0;
   size_t parallaxFrameLayers = 0;
 
@@ -982,7 +974,6 @@ void EnvironmentPainter::renderParallaxLayers(
               }
             }
             PendingQuad quad{texture, drawRect, quadSub, drawColor, lightMapMultiplier};
-            quad.opaqueCandidate = m_parallaxOpaqueReplace && m_parallaxTrim && textureIndex + 1 == layer.textures.size() && drawColor[3] == 255;
             if (visibleScreenRects) {
               // Tiles are drawn on top of every parallax layer, so only keep the parts of the quad that are
               // not covered by an opaque tile.
@@ -1006,8 +997,7 @@ void EnvironmentPainter::renderParallaxLayers(
                     RectF((float)rx0, (float)ry0, (float)rx1, (float)ry1),
                     RectF(Vec2F((float)u0, (float)v0), Vec2F((float)u1, (float)v1)),
                     quad.color,
-                    quad.lightMapMultiplier,
-                    quad.opaqueCandidate});
+                    quad.lightMapMultiplier});
               }
             } else {
               pendingLayer.quads.append(std::move(quad));
@@ -1086,88 +1076,9 @@ void EnvironmentPainter::renderParallaxLayers(
             RectF((float)r.xMin(), (float)r.yMin(), (float)r.xMax(), (float)r.yMax()),
             RectF(Vec2F((float)u0, (float)v0), Vec2F((float)u1, (float)v1)),
             quad.color,
-            quad.lightMapMultiplier,
-            quad.opaqueCandidate});
+            quad.lightMapMultiplier});
       }
     }
-
-    // Where a texture of this layer is fully opaque and drawn at full alpha, blending is the same as
-    // replacing the pixel, so those parts are drawn without reading the destination.
-    if (m_parallaxOpaqueReplace && !layer.opaque.empty()) {
-      List<PendingQuad> blended;
-      double invPixelRatio = 1.0 / (double)camera.pixelRatio();
-      auto makePiece = [&](PendingQuad const& quad, RectI const& r) {
-        double u0 = (double)quad.uv.min()[0] + ((double)r.xMin() - (double)quad.screen.min()[0]) * invPixelRatio;
-        double u1 = (double)quad.uv.min()[0] + ((double)r.xMax() - (double)quad.screen.min()[0]) * invPixelRatio;
-        double v0 = (double)quad.uv.min()[1] + ((double)r.yMin() - (double)quad.screen.min()[1]) * invPixelRatio;
-        double v1 = (double)quad.uv.min()[1] + ((double)r.yMax() - (double)quad.screen.min()[1]) * invPixelRatio;
-        return PendingQuad{quad.texture,
-            RectF((float)r.xMin(), (float)r.yMin(), (float)r.xMax(), (float)r.yMax()),
-            RectF(Vec2F((float)u0, (float)v0), Vec2F((float)u1, (float)v1)),
-            quad.color,
-            quad.lightMapMultiplier,
-            false};
-      };
-      for (auto& quad : layer.visible) {
-        if (!quad.opaqueCandidate) {
-          blended.append(std::move(quad));
-          continue;
-        }
-        int qx0 = std::max(0, (int)std::ceil(quad.screen.xMin() - 0.5f));
-        int qx1 = std::min((int)screenSize[0], (int)std::ceil(quad.screen.xMax() - 0.5f));
-        int qy0 = std::max(0, (int)std::ceil(quad.screen.yMin() - 0.5f));
-        int qy1 = std::min((int)screenSize[1], (int)std::ceil(quad.screen.yMax() - 0.5f));
-        List<RectI> opaqueParts;
-        for (RectI const& opq : layer.opaque) {
-          int rx0 = std::max(qx0, opq.xMin()), rx1 = std::min(qx1, opq.xMax());
-          int ry0 = std::max(qy0, opq.yMin()), ry1 = std::min(qy1, opq.yMax());
-          if (rx1 > rx0 && ry1 > ry0)
-            opaqueParts.append(RectI(rx0, ry0, rx1, ry1));
-        }
-        if (opaqueParts.empty() || qx1 <= qx0 || qy1 <= qy0) {
-          blended.append(std::move(quad));
-          continue;
-        }
-
-        // What is left of the quad once the opaque parts are cut out is still blended.
-        List<RectI> pieces;
-        pieces.append(RectI(qx0, qy0, qx1, qy1));
-        for (RectI const& occ : opaqueParts) {
-          List<RectI> next;
-          for (auto const& r : pieces) {
-            if (occ.xMax() <= r.xMin() || occ.xMin() >= r.xMax() || occ.yMax() <= r.yMin() || occ.yMin() >= r.yMax()) {
-              next.append(r);
-              continue;
-            }
-            if (occ.xMin() > r.xMin())
-              next.append(RectI(r.xMin(), r.yMin(), occ.xMin(), r.yMax()));
-            if (occ.xMax() < r.xMax())
-              next.append(RectI(occ.xMax(), r.yMin(), r.xMax(), r.yMax()));
-            int bx0 = std::max(r.xMin(), occ.xMin());
-            int bx1 = std::min(r.xMax(), occ.xMax());
-            if (bx1 > bx0) {
-              if (occ.yMin() > r.yMin())
-                next.append(RectI(bx0, r.yMin(), bx1, occ.yMin()));
-              if (occ.yMax() < r.yMax())
-                next.append(RectI(bx0, occ.yMax(), bx1, r.yMax()));
-            }
-          }
-          pieces = std::move(next);
-        }
-        if (pieces.size() + opaqueParts.size() > MaxPieces) {
-          blended.append(std::move(quad));
-          continue;
-        }
-        for (RectI const& r : opaqueParts)
-          layer.replace.append(makePiece(quad, r));
-        for (RectI const& r : pieces) {
-          if (r.xMax() > r.xMin() && r.yMax() > r.yMin())
-            blended.append(makePiece(quad, r));
-        }
-      }
-      layer.visible = std::move(blended);
-    }
-
     for (auto const& occ : layer.opaque) {
       if (occluders.size() >= 256)
         break;
@@ -1187,34 +1098,18 @@ void EnvironmentPainter::renderParallaxLayers(
           RenderVertex{quad.screen.max(), quad.uv.max(), quad.color, quad.lightMapMultiplier},
           RenderVertex{{quad.screen.xMin(), quad.screen.yMax()}, {quad.uv.xMin(), quad.uv.yMax()}, quad.color, quad.lightMapMultiplier});
     }
-    if (!layer.replace.empty()) {
-      m_renderer->setBlendModeOverride(BlendMode::Replace);
-      for (auto& quad : layer.replace) {
-        parallaxFrameQuads++;
-        parallaxFrameReplaceArea += (double)(quad.screen.xMax() - quad.screen.xMin()) * (double)(quad.screen.yMax() - quad.screen.yMin());
-        primitives.emplace_back(std::in_place_type_t<RenderQuad>(), std::move(quad.texture),
-            RenderVertex{quad.screen.min(), quad.uv.min(), quad.color, quad.lightMapMultiplier},
-            RenderVertex{{quad.screen.xMax(), quad.screen.yMin()}, {quad.uv.xMax(), quad.uv.yMin()}, quad.color, quad.lightMapMultiplier},
-            RenderVertex{quad.screen.max(), quad.uv.max(), quad.color, quad.lightMapMultiplier},
-            RenderVertex{{quad.screen.xMin(), quad.screen.yMax()}, {quad.uv.xMin(), quad.uv.yMax()}, quad.color, quad.lightMapMultiplier});
-      }
-      m_renderer->flush();
-      m_renderer->setBlendModeOverride({});
-    }
   }
 
   if (m_debugStats) {
     m_parallaxStatArea += parallaxFrameArea;
-    m_parallaxStatReplaceArea += parallaxFrameReplaceArea;
     m_parallaxStatQuads += parallaxFrameQuads;
     m_parallaxStatLayers += parallaxFrameLayers;
     if (++m_parallaxStatFrames >= 300) {
       double screenArea = (double)(screenSize[0] * screenSize[1]);
-      Logger::info("Parallax stats (average per frame over 300 frames): {:.2f} screens of blended area, {:.2f} screens drawn without blending, {} quads, {} layers",
-          m_parallaxStatArea / 300.0 / screenArea, m_parallaxStatReplaceArea / 300.0 / screenArea, m_parallaxStatQuads / 300, m_parallaxStatLayers / 300);
+      Logger::info("Parallax stats (average per frame over 300 frames): {:.2f} screens of area, {} quads, {} layers",
+          m_parallaxStatArea / 300.0 / screenArea, m_parallaxStatQuads / 300, m_parallaxStatLayers / 300);
       m_parallaxStatFrames = 0;
       m_parallaxStatArea = 0;
-      m_parallaxStatReplaceArea = 0;
       m_parallaxStatQuads = 0;
       m_parallaxStatLayers = 0;
     }
