@@ -138,6 +138,7 @@ private:
   size_t m_particleStatSoftRuns = 0;
   size_t m_particleStatSoftQuads = 0;
   size_t m_particleStatSkippedRuns = 0;
+  double m_particleStatSkippedArea = 0.0;
   double m_particleStatBufferedArea = 0.0;
   HashMap<AssetPath, bool> m_loggedParticleImages;
 };

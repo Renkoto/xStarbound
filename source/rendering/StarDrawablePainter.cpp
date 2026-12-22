@@ -161,7 +161,15 @@ ImageSoftness DrawablePainter::imageSoftness(AssetPath const& path) {
     return *found;
 
   ImageSoftness info;
-  auto image = Root::singleton().assets()->tryImage(path);
+  // Load synchronously: drawDrawable loads the same image in this frame anyway, while tryImage()
+  // only queues it and returns null until a worker thread finishes. Frame paths such as
+  // '/animations/name.png:3' are resolved by Assets::image() to the cropped frame.
+  ImageConstPtr image;
+  try {
+    image = Root::singleton().assets()->image(path);
+  } catch (AssetException const& e) {
+    image.reset();
+  }
   if (!image) {
     info.format = "missing";
   } else {

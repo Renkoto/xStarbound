@@ -642,7 +642,7 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
   List<SoftItem> pendingSoft;
   double pendingSoftArea = 0.0;
   size_t softRunsBuffered = 0, softRunsSkipped = 0, softQuadsBuffered = 0;
-  double softBufferedArea = 0.0;
+  double softBufferedArea = 0.0, softSkippedArea = 0.0;
 
   auto beginSoftPass = [&]() -> bool {
     if (!canBuffer || m_renderer->currentEffectName() != "world")
@@ -705,6 +705,7 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
       buffered = true;
     } else if (pendingSoftArea > 0.0) {
       ++softRunsSkipped;
+      softSkippedArea += pendingSoftArea;
     }
     if (!buffered) {
       for (auto& item : pendingSoft) {
@@ -878,6 +879,7 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
     m_particleStatSoftQuads += softQuadsBuffered;
     m_particleStatSoftRuns += softRunsBuffered;
     m_particleStatSkippedRuns += softRunsSkipped;
+    m_particleStatSkippedArea += softSkippedArea / screenArea;
     m_particleStatBufferedArea += softBufferedArea / screenArea;
   }
 }
@@ -889,13 +891,13 @@ void WorldPainter::finishParticleStats() {
   Logger::info("Particle stats (average per frame over 300 frames): back: {:.1f} ({:.1f} textured, {:.2f} screens, {:.2f} soft), "
                "middle: {:.1f} ({:.1f} textured, {:.2f} screens, {:.2f} soft), front: {:.1f} ({:.1f} textured, {:.2f} screens, {:.2f} soft); "
                "quads: {:.1f} big, {:.2f}/{:.2f}/{:.2f} screens; "
-               "soft passes {:.2f}/frame ({} runs, {:.1f} large colour quads), {:.2f} screens buffered, {} small runs kept full resolution",
+               "soft passes {:.2f}/frame ({} runs, {:.1f} large colour quads), {:.2f} screens buffered, {} small runs kept full resolution ({:.2f} screens)",
       m_particleStatCount[0] / frames, m_particleStatTextured[0] / frames, m_particleStatArea[0] / frames, m_particleStatSoftArea[0] / frames,
       m_particleStatCount[1] / frames, m_particleStatTextured[1] / frames, m_particleStatArea[1] / frames, m_particleStatSoftArea[1] / frames,
       m_particleStatCount[2] / frames, m_particleStatTextured[2] / frames, m_particleStatArea[2] / frames, m_particleStatSoftArea[2] / frames,
       (m_particleStatQuadLarge[0] + m_particleStatQuadLarge[1] + m_particleStatQuadLarge[2]) / frames,
       m_particleStatQuadArea[0] / frames, m_particleStatQuadArea[1] / frames, m_particleStatQuadArea[2] / frames,
-      m_particleStatSoftRuns / frames, m_particleStatSoftRuns, m_particleStatSoftQuads / frames, m_particleStatBufferedArea / frames, m_particleStatSkippedRuns);
+      m_particleStatSoftRuns / frames, m_particleStatSoftRuns, m_particleStatSoftQuads / frames, m_particleStatBufferedArea / frames, m_particleStatSkippedRuns, m_particleStatSkippedArea / frames);
   m_particleStatFrames = 0;
   for (int i = 0; i < 3; ++i) {
     m_particleStatCount[i] = 0;
@@ -908,6 +910,7 @@ void WorldPainter::finishParticleStats() {
   m_particleStatSoftRuns = 0;
   m_particleStatSoftQuads = 0;
   m_particleStatSkippedRuns = 0;
+  m_particleStatSkippedArea = 0.0;
   m_particleStatBufferedArea = 0.0;
 }
 
