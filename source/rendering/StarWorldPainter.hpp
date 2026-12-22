@@ -131,9 +131,12 @@ private:
   size_t m_particleStatFrames = 0;
   size_t m_particleStatCount[3] = {0, 0, 0};
   size_t m_particleStatTextured[3] = {0, 0, 0};
+  size_t m_particleStatQuadLarge[3] = {0, 0, 0};
   double m_particleStatArea[3] = {0.0, 0.0, 0.0};
+  double m_particleStatQuadArea[3] = {0.0, 0.0, 0.0};
   double m_particleStatSoftArea[3] = {0.0, 0.0, 0.0};
   size_t m_particleStatSoftRuns = 0;
+  size_t m_particleStatSoftQuads = 0;
   size_t m_particleStatSkippedRuns = 0;
   double m_particleStatBufferedArea = 0.0;
   HashMap<AssetPath, bool> m_loggedParticleImages;

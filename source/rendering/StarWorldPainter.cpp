@@ -624,8 +624,8 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
   double const screenArea = (double)screenSizeF[0] * (double)screenSizeF[1];
   int const layerIndex = std::min(2, std::max(0, (int)layer));
   bool const debug = m_gpuDebugStats;
-  size_t frameCount = 0, frameTextured = 0;
-  double frameArea = 0.0, frameSoftArea = 0.0;
+  size_t frameCount = 0, frameTextured = 0, frameQuadLarge = 0;
+  double frameArea = 0.0, frameSoftArea = 0.0, frameQuadArea = 0.0;
 
   // A soft particle pass needs the world effect, whose state (light map, colour adjustments) is copied
   // into the reduced-resolution variant just before drawing.
@@ -634,9 +634,14 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
   String compositeEffect = m_softParticleDiv == 4 ? "particles_quarter_composite" : "particles_half_composite";
   String softFrameBuffer = m_softParticleDiv == 4 ? "particlesQuarter" : "particlesHalf";
 
-  List<Drawable> pendingSoft;
+  struct SoftItem {
+    Drawable drawable;
+    RenderQuad quad;
+    bool isQuad = false;
+  };
+  List<SoftItem> pendingSoft;
   double pendingSoftArea = 0.0;
-  size_t softRunsBuffered = 0, softRunsSkipped = 0;
+  size_t softRunsBuffered = 0, softRunsSkipped = 0, softQuadsBuffered = 0;
   double softBufferedArea = 0.0;
 
   auto beginSoftPass = [&]() -> bool {
@@ -681,8 +686,19 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
     bool buffered = false;
     if (canBuffer && pendingSoftArea >= (double)m_softParticleMinScreens * screenArea && beginSoftPass()) {
       float scale = 1.0f / (float)m_softParticleDiv;
-      for (auto& drawable : pendingSoft)
-        drawDrawable(std::move(drawable), Directives(), scale);
+      for (auto& item : pendingSoft) {
+        if (item.isQuad) {
+          RenderQuad quad = std::move(item.quad);
+          quad.a.screenCoordinate *= scale;
+          quad.b.screenCoordinate *= scale;
+          quad.c.screenCoordinate *= scale;
+          quad.d.screenCoordinate *= scale;
+          m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), std::move(quad));
+          ++softQuadsBuffered;
+        } else {
+          drawDrawable(std::move(item.drawable), Directives(), scale);
+        }
+      }
       endSoftPass();
       softBufferedArea += pendingSoftArea;
       ++softRunsBuffered;
@@ -691,8 +707,12 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
       ++softRunsSkipped;
     }
     if (!buffered) {
-      for (auto& drawable : pendingSoft)
-        drawDrawable(std::move(drawable));
+      for (auto& item : pendingSoft) {
+        if (item.isQuad)
+          m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), std::move(item.quad));
+        else
+          drawDrawable(std::move(item.drawable));
+      }
     }
     pendingSoft.clear();
     pendingSoftArea = 0.0;
@@ -711,27 +731,60 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
     ++frameCount;
 
     if (particle.type == Particle::Type::Ember) {
-      flushPendingSoft();
-      m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(),
-          RectF(position - size / 2, position + size / 2),
+      double sidePx = (double)size[0];
+      double areaPx = sidePx * sidePx;
+      RenderQuad quad(RectF(position - size / 2, position + size / 2),
           particle.color.toRgba(),
           particle.fullbright ? 0.0f : 1.0f);
+      if (debug) {
+        frameQuadArea += areaPx / screenArea;
+        if (sidePx >= (double)m_softParticleMinPixels)
+          ++frameQuadLarge;
+      }
+      // Large flat colour quads (weather dust, snow, fog) cover the screen many times, so they go
+      // into the same reduced-resolution buffer as soft images.
+      if (canBuffer && sidePx >= (double)m_softParticleMinPixels) {
+        SoftItem item;
+        item.isQuad = true;
+        item.quad = std::move(quad);
+        pendingSoft.append(std::move(item));
+        pendingSoftArea += areaPx;
+        frameSoftArea += areaPx / screenArea;
+      } else {
+        flushPendingSoft();
+        m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), std::move(quad));
+      }
 
     } else if (particle.type == Particle::Type::Streak) {
       // Draw a rotated quad streaking in the direction the particle is coming from.
       // Sadly this looks awful.
-      flushPendingSoft();
       Vec2F dir = particle.velocity.normalized();
       Vec2F sideHalf = dir.rot90() * m_camera.pixelRatio() * particle.size / 2;
       float length = particle.length * m_camera.pixelRatio();
-      Vec4B color = particle.color.toRgba();
-      float lightMapMultiplier = particle.fullbright ? 0.0f : 1.0f;
-      m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(),
-          position - sideHalf,
+      double widthPx = (double)particle.size * (double)m_camera.pixelRatio();
+      double areaPx = widthPx * std::abs((double)length);
+      RenderQuad quad(position - sideHalf,
           position + sideHalf,
           position - dir * length + sideHalf,
           position - dir * length - sideHalf,
-          color, lightMapMultiplier);
+          particle.color.toRgba(),
+          particle.fullbright ? 0.0f : 1.0f);
+      if (debug) {
+        frameQuadArea += areaPx / screenArea;
+        if (widthPx >= (double)(2 * m_softParticleDiv) && std::abs((double)length) >= (double)m_softParticleMinPixels)
+          ++frameQuadLarge;
+      }
+      if (canBuffer && widthPx >= (double)(2 * m_softParticleDiv) && std::abs((double)length) >= (double)m_softParticleMinPixels) {
+        SoftItem item;
+        item.isQuad = true;
+        item.quad = std::move(quad);
+        pendingSoft.append(std::move(item));
+        pendingSoftArea += areaPx;
+        frameSoftArea += areaPx / screenArea;
+      } else {
+        flushPendingSoft();
+        m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), std::move(quad));
+      }
 
     } else if (particle.type == Particle::Type::Textured || particle.type == Particle::Type::Animated) {
       Drawable drawable;
@@ -783,7 +836,9 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
       }
 
       if (soft) {
-        pendingSoft.append(std::move(drawable));
+        SoftItem item;
+        item.drawable = std::move(drawable);
+        pendingSoft.append(std::move(item));
         pendingSoftArea += screenAreaPx;
       } else {
         flushPendingSoft();
@@ -812,8 +867,11 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
   if (debug) {
     m_particleStatCount[layerIndex] += frameCount;
     m_particleStatTextured[layerIndex] += frameTextured;
+    m_particleStatQuadLarge[layerIndex] += frameQuadLarge;
     m_particleStatArea[layerIndex] += frameArea;
+    m_particleStatQuadArea[layerIndex] += frameQuadArea;
     m_particleStatSoftArea[layerIndex] += frameSoftArea;
+    m_particleStatSoftQuads += softQuadsBuffered;
     m_particleStatSoftRuns += softRunsBuffered;
     m_particleStatSkippedRuns += softRunsSkipped;
     m_particleStatBufferedArea += softBufferedArea / screenArea;
@@ -826,19 +884,25 @@ void WorldPainter::finishParticleStats() {
   double frames = (double)m_particleStatFrames;
   Logger::info("Particle stats (average per frame over 300 frames): back: {:.1f} ({:.1f} textured, {:.2f} screens, {:.2f} soft), "
                "middle: {:.1f} ({:.1f} textured, {:.2f} screens, {:.2f} soft), front: {:.1f} ({:.1f} textured, {:.2f} screens, {:.2f} soft); "
-               "soft passes {:.2f}/frame ({} runs), {:.2f} screens buffered, {} small runs kept full resolution",
+               "quads: {:.1f} big, {:.2f}/{:.2f}/{:.2f} screens; "
+               "soft passes {:.2f}/frame ({} runs, {:.1f} large colour quads), {:.2f} screens buffered, {} small runs kept full resolution",
       m_particleStatCount[0] / frames, m_particleStatTextured[0] / frames, m_particleStatArea[0] / frames, m_particleStatSoftArea[0] / frames,
       m_particleStatCount[1] / frames, m_particleStatTextured[1] / frames, m_particleStatArea[1] / frames, m_particleStatSoftArea[1] / frames,
       m_particleStatCount[2] / frames, m_particleStatTextured[2] / frames, m_particleStatArea[2] / frames, m_particleStatSoftArea[2] / frames,
-      m_particleStatSoftRuns / frames, m_particleStatSoftRuns, m_particleStatBufferedArea / frames, m_particleStatSkippedRuns);
+      (m_particleStatQuadLarge[0] + m_particleStatQuadLarge[1] + m_particleStatQuadLarge[2]) / frames,
+      m_particleStatQuadArea[0] / frames, m_particleStatQuadArea[1] / frames, m_particleStatQuadArea[2] / frames,
+      m_particleStatSoftRuns / frames, m_particleStatSoftRuns, m_particleStatSoftQuads / frames, m_particleStatBufferedArea / frames, m_particleStatSkippedRuns);
   m_particleStatFrames = 0;
   for (int i = 0; i < 3; ++i) {
     m_particleStatCount[i] = 0;
     m_particleStatTextured[i] = 0;
+    m_particleStatQuadLarge[i] = 0;
     m_particleStatArea[i] = 0.0;
+    m_particleStatQuadArea[i] = 0.0;
     m_particleStatSoftArea[i] = 0.0;
   }
   m_particleStatSoftRuns = 0;
+  m_particleStatSoftQuads = 0;
   m_particleStatSkippedRuns = 0;
   m_particleStatBufferedArea = 0.0;
 }
