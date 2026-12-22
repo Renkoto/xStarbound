@@ -429,7 +429,7 @@ EnvironmentPainter::DebrisCells EnvironmentPainter::debrisCells(String const& im
 
       // Too many pieces costs more than it saves, so fall back to the bounding box.
       auto rects = make_shared<List<RectF>>();
-      if (finished.size() <= 96) {
+      if (finished.size() <= 192) {
         for (auto const& run : finished)
           rects->append(RectF(Vec2F(run.x0 * cell, run.y0 * cell),
               Vec2F(std::min(width, run.x1 * cell), std::min(height, run.y1 * cell))));
@@ -509,7 +509,7 @@ EnvironmentPainter::ParallaxCells EnvironmentPainter::parallaxCells(AssetPath co
     // that cover most of the bounds, cost more than they save.
     unsigned maxDim = std::max(image->width(), image->height());
     for (unsigned cell = 16; cell <= std::max(16u, maxDim); cell *= 2) {
-      auto rects = imageCellRects(*image, cell, 2, 64);
+      auto rects = imageCellRects(*image, cell, 2, 128);
       if (!rects) // Too fragmented at this cell size; try a coarser one.
         continue;
       uint64_t cellArea = 0;

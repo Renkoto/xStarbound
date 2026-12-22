@@ -110,7 +110,7 @@ shared_ptr<List<RectF> const> drawableImageCells(AssetPath const& path, Vec2U te
   // that fits in the rectangle budget, when it skips a good part of the content bounds.
   if (width >= 64 && height >= 64) {
     for (unsigned cell = 16; cell <= std::max(width, height); cell *= 2) {
-      auto rects = imageCellRects(*image, cell, 2, 64);
+      auto rects = imageCellRects(*image, cell, 2, 128);
       if (!rects) // Too fragmented at this cell size; try a coarser one.
         continue;
       double area = 0;
