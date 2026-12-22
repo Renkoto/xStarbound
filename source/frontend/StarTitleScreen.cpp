@@ -158,6 +158,12 @@ void TitleScreen::renderInit(RendererPtr renderer) {
 
 void TitleScreen::render() {
   auto assets = Root::singleton().assets();
+  auto configuration = Root::singleton().configuration();
+
+  // Set "gpuTimers" to true in the config to log the title backdrop stages, like the world render does.
+  bool gpuTimers = configuration->get("gpuTimers").optBool().value(false);
+  m_renderer->setGpuTimersEnabled(gpuTimers);
+  auto gpuMark = [&](char const* name) { if (gpuTimers) m_renderer->gpuTimerMark(name); };
 
   float pixelRatio = m_guiContext->interfaceScale();
   Vec2F screenSize = Vec2F(m_guiContext->windowSize());
@@ -167,14 +173,33 @@ void TitleScreen::render() {
   float starAndDebrisRatio = lerp(0.0625f, pixelRatioBasis * 2.0f, pixelRatio);
   float orbiterAndPlanetRatio = lerp(0.125f, pixelRatioBasis * 3.0f, pixelRatio);
 
+  // Use the same reduced-resolution debris and cropped layers as the world backdrop. The title
+  // screen has its own environment painter, so it must be configured here too.
+  bool fancyLighting = configuration->get("pathTracedLighting").optBool().value(false);
+  m_environmentPainter->setDebugStats(gpuTimers);
+  m_environmentPainter->setParallaxTrim(configuration->get("parallaxTrim").optBool().value(true));
+  m_environmentPainter->setDebrisHalfRes(!fancyLighting && configuration->get("debrisHalfRes").optBool().value(true),
+      configuration->get("debrisHalfResMinRatio").optFloat().value(1.0f),
+      configuration->get("debrisQuarterRes").optBool().value(true),
+      configuration->get("debrisQuarterResMinRatio").optFloat().value(1.0f),
+      configuration->get("debrisEighthRes").optBool().value(true),
+      configuration->get("debrisEighthResMinRatio").optFloat().value(1.0f));
+
+  gpuMark("stars");
   m_environmentPainter->renderStars(starAndDebrisRatio, screenSize, skyRenderData);
+  gpuMark("debris");
   m_environmentPainter->renderDebrisFields(starAndDebrisRatio, screenSize, skyRenderData);
+  gpuMark("backOrbiters");
   m_environmentPainter->renderBackOrbiters(orbiterAndPlanetRatio, screenSize, skyRenderData);
+  gpuMark("horizon");
   m_environmentPainter->renderPlanetHorizon(orbiterAndPlanetRatio, screenSize, skyRenderData);
+  gpuMark("sky");
   m_environmentPainter->renderSky(screenSize, skyRenderData);
+  gpuMark("frontOrbiters");
   m_environmentPainter->renderFrontOrbiters(orbiterAndPlanetRatio, screenSize, skyRenderData);
 
   m_renderer->flush();
+  gpuMark("titleUi");
 
   auto skyBackdropDarken = jsonToColor(assets->json("/interface/windowconfig/title.config:skyBackdropDarken"));
   m_renderer->render(renderFlatRect(RectF(0, 0, windowWidth(), windowHeight()), skyBackdropDarken.toRgba(), 0.0f));
