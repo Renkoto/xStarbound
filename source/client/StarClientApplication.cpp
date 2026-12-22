@@ -503,7 +503,17 @@ void ClientApplication::render() {
 
   } else if (m_state > MainAppState::Title) {
     WorldClientPtr worldClient = m_universeClient->worldClient();
-    if (worldClient) {
+    // A cinematic (the warp transition, for example) that already covers the whole screen opaquely
+    // hides the world and any post-processing behind it, so do not draw them at all.
+    bool worldHiddenByCinematic = worldClient && m_cinematicOverlay->coversScreenOpaque()
+        && config->get("cinematicSkipsWorld").optBool().value(true);
+    if (worldHiddenByCinematic) {
+      // Leave the renderer in the same state as a direct-to-screen world frame: the world effect
+      // marks the world buffer as shown so the interface effect does not copy anything over.
+      renderer->setWorldDirectToScreen(true);
+      renderer->switchEffectConfig("world");
+      gpuMark("postWorld");
+    } else if (worldClient) {
       auto totalStart = Time::monotonicMicroseconds();
       // Without an active post-process layer nothing reads the world frame buffer, so draw the world
       // straight to the screen and skip the full-screen copy back.

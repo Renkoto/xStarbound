@@ -28,6 +28,10 @@ public:
   bool completed() const;
   bool completable() const;
 
+  // True when the cinematic draws an opaque image over the whole screen this frame, so nothing
+  // drawn behind it can be seen. Used to skip rendering the world hidden under the cinematic.
+  bool coversScreenOpaque();
+
   // this won't synchronize audio, so it should only be used for testing
   void setTime(float timecode);
 
@@ -90,6 +94,7 @@ private:
   };
 
   void drawDrawable(Drawable const& drawable, float drawableScale, Vec2F const& drawableTranslation);
+  bool imageOpaque(AssetPath const& path, Vec2U textureSize);
 
   void updateCamera(float timecode);
 
@@ -136,6 +141,9 @@ private:
   bool m_muteMusic;
 
   bool m_completable;
+
+  // Whether each cinematic image is fully opaque, keyed by asset path.
+  HashMap<AssetPath, bool> m_opaqueImages;
 };
 
 }
