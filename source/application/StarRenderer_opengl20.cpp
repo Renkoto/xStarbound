@@ -1210,9 +1210,9 @@ void OpenGl20Renderer::render(RenderPrimitive primitive) {
   m_immediatePrimitives.append(std::move(primitive));
 }
 
-void OpenGl20Renderer::renderBuffer(RenderBufferPtr const& renderBuffer, Mat3F const& transformation) {
+void OpenGl20Renderer::renderBuffer(RenderBufferPtr const& renderBuffer, Mat3F const& transformation, bool replace) {
   flushImmediatePrimitives();
-  renderGlBuffer(*convert<GlRenderBuffer>(renderBuffer.get()), transformation);
+  renderGlBuffer(*convert<GlRenderBuffer>(renderBuffer.get()), transformation, replace);
 }
 
 void OpenGl20Renderer::flush() {
@@ -1758,12 +1758,14 @@ auto OpenGl20Renderer::createGlRenderBuffer() -> shared_ptr<GlRenderBuffer> {
   return glrb;
 }
 
-void OpenGl20Renderer::renderGlBuffer(GlRenderBuffer const& renderBuffer, Mat3F const& transformation) {
+void OpenGl20Renderer::renderGlBuffer(GlRenderBuffer const& renderBuffer, Mat3F const& transformation, bool replace) {
   if (!m_currentFrameBuffer)
     clearDefaultFramebuffer();
   bool overriddenBlend = (bool)m_blendModeOverride;
   if (overriddenBlend)
     applyBlendMode(*m_blendModeOverride);
+  else if (replace)
+    applyBlendMode(BlendMode::Replace);
   for (auto const& vb : renderBuffer.vertexBuffers) {
     if (m_vertexTransformUniform != -1)
       glUniformMatrix3fv(m_vertexTransformUniform, 1, GL_TRUE, transformation.ptr());
@@ -1818,7 +1820,7 @@ void OpenGl20Renderer::renderGlBuffer(GlRenderBuffer const& renderBuffer, Mat3F 
     if (m_param1Attribute != -1) glDisableVertexAttribArray(m_param1Attribute);
   }
 
-  if (overriddenBlend && m_currentEffect)
+  if ((overriddenBlend || replace) && m_currentEffect)
     applyBlendMode(m_currentEffect->blendMode);
 }
 

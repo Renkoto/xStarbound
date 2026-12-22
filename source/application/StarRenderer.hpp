@@ -211,7 +211,9 @@ public:
 
   virtual List<RenderPrimitive>& immediatePrimitives() = 0;
   virtual void render(RenderPrimitive primitive) = 0;
-  virtual void renderBuffer(RenderBufferPtr const& renderBuffer, Mat3F const& transformation = Mat3F::identity()) = 0;
+  // When replace is true the buffer is drawn without blending, so every pixel of it must be fully
+  // opaque (no read of the destination is needed then).
+  virtual void renderBuffer(RenderBufferPtr const& renderBuffer, Mat3F const& transformation = Mat3F::identity(), bool replace = false) = 0;
 
   virtual void flush() = 0;
 };

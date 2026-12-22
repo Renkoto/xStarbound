@@ -39,6 +39,7 @@ void TilePainter::flushCaches(String const& liquidDirectives) {
   m_liquidChunkCache.clear();
   m_textureCache.clear();
   m_opaquePieces.clear();
+  m_opaqueQuads.clear();
 
   auto& root = Root::singleton();
   auto assets = root.assets();
@@ -200,7 +201,7 @@ TilePainter::ChunkHash TilePainter::liquidChunkHash(WorldRenderData& renderData,
 }
 
 void TilePainter::renderTerrainChunks(WorldCamera const& camera, TerrainLayer terrainLayer) {
-  Map<QuadZLevel, List<RenderBufferPtr>> zOrderBuffers;
+  Map<QuadZLevel, List<TerrainLayerBuffer>> zOrderBuffers;
   for (auto const& chunk : m_pendingTerrainChunks) {
     for (auto const& pair : chunk->layers.value(terrainLayer))
       zOrderBuffers[pair.first].append(pair.second);
@@ -212,8 +213,14 @@ void TilePainter::renderTerrainChunks(WorldCamera const& camera, TerrainLayer te
   transformation.translate(camera.tileMinScreen());
 
   for (auto const& pair : zOrderBuffers) {
-    for (auto const& buffer : pair.second)
-      m_renderer->renderBuffer(buffer, transformation);
+    // Buffers at the same level whose quads are all fully opaque are drawn without blending, before
+    // the blended ones, so cut-out pieces stay on top of the blocks they belong to.
+    for (int pass = 0; pass < 2; ++pass) {
+      bool replace = (pass == 0);
+      for (auto const& entry : pair.second)
+        if (entry.opaque == replace && entry.buffer)
+          m_renderer->renderBuffer(entry.buffer, transformation, replace);
+    }
   }
 
   m_renderer->flush();
@@ -223,27 +230,30 @@ shared_ptr<TilePainter::TerrainChunk const> TilePainter::getTerrainChunk(WorldRe
   pair<Vec2I, ChunkHash> chunkKey = {chunkIndex, terrainChunkHash(renderData, chunkIndex)};
   return m_terrainChunkCache.get(chunkKey, [&](auto const&) {
     HashMap<TerrainLayer, HashMap<QuadZLevel, List<RenderPrimitive>>> terrainPrimitives;
+    HashMap<TerrainLayer, HashMap<QuadZLevel, bool>> opaqueFlags;
 
     RectI tileRange = RectI::withSize(chunkIndex * RenderChunkSize, Vec2I::filled(RenderChunkSize));
     auto chunk = make_shared<TerrainChunk>();
     for (int x = tileRange.xMin(); x < tileRange.xMax(); ++x) {
       for (int y = tileRange.yMin(); y < tileRange.yMax(); ++y) {
         bool foregroundOpaque = false;
-        bool foregroundOccludes = this->produceTerrainPrimitives(terrainPrimitives[TerrainLayer::Foreground], TerrainLayer::Foreground, {x, y}, renderData, renderDirectives.foreground, &foregroundOpaque);
-        bool occluded = this->produceTerrainPrimitives(terrainPrimitives[TerrainLayer::Midground], TerrainLayer::Midground, {x, y}, renderData, renderDirectives.midground) || foregroundOccludes;
+        bool foregroundOccludes = this->produceTerrainPrimitives(terrainPrimitives[TerrainLayer::Foreground], TerrainLayer::Foreground, {x, y}, renderData, renderDirectives.foreground, &foregroundOpaque, &opaqueFlags[TerrainLayer::Foreground]);
+        bool occluded = this->produceTerrainPrimitives(terrainPrimitives[TerrainLayer::Midground], TerrainLayer::Midground, {x, y}, renderData, renderDirectives.midground, nullptr, &opaqueFlags[TerrainLayer::Midground]) || foregroundOccludes;
         bool backgroundOpaque = false;
         if (!occluded)
-          this->produceTerrainPrimitives(terrainPrimitives[TerrainLayer::Background], TerrainLayer::Background, {x, y}, renderData, renderDirectives.background, &backgroundOpaque);
+          this->produceTerrainPrimitives(terrainPrimitives[TerrainLayer::Background], TerrainLayer::Background, {x, y}, renderData, renderDirectives.background, &backgroundOpaque, &opaqueFlags[TerrainLayer::Background]);
         if (foregroundOpaque || backgroundOpaque)
           chunk->opaqueCells.append({x, y});
       }
     }
 
     for (auto& layerPair : terrainPrimitives) {
+      HashMap<QuadZLevel, bool> const* layerFlags = opaqueFlags.ptr(layerPair.first);
       for (auto& zLevelPair : layerPair.second) {
         auto rb = m_renderer->createRenderBuffer();
         rb->set(zLevelPair.second);
-        chunk->layers[layerPair.first][zLevelPair.first] = std::move(rb);
+        bool opaque = layerFlags ? layerFlags->value(zLevelPair.first) : false;
+        chunk->layers[layerPair.first][zLevelPair.first] = TerrainLayerBuffer{std::move(rb), opaque};
       }
     }
 
@@ -276,8 +286,17 @@ shared_ptr<TilePainter::LiquidChunk const> TilePainter::getLiquidChunk(WorldRend
 
 bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimitive>>& primitives,
     TerrainLayer terrainLayer, Vec2I const& pos, WorldRenderData const& renderData, String const& renderDirectives,
-    bool* opaqueCell) {
+    bool* opaqueCell, HashMap<QuadZLevel, bool>* opaqueFlags) {
   auto& root = Root::singleton();
+
+  auto noteOpaque = [&](QuadZLevel zLevel, bool opaque) {
+    if (!opaqueFlags)
+      return;
+    if (auto existing = opaqueFlags->ptr(zLevel))
+      *existing = *existing && opaque;
+    else
+      opaqueFlags->set(zLevel, opaque);
+  };
   auto assets = Root::singleton().assets();
   auto materialDatabase = root.materialDatabase();
 
@@ -341,7 +360,8 @@ bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimit
     occlude = materialRenderProfile->occludesBehind;
 
     uint32_t variance = staticRandomU32(renderData.geometry.xwrap(pos[0]), pos[1], (int)terrainLayer, "main");
-    auto& quadList = primitives[materialZLevel(materialRenderProfile->zLevel, material, materialHue, materialColorVariant)];
+    QuadZLevel zLevel = materialZLevel(materialRenderProfile->zLevel, material, materialHue, materialColorVariant);
+    auto& quadList = primitives[zLevel];
 
     MaterialPieceResultList pieces;
     determineMatchingPieces(pieces, &occlude, materialDatabase, materialRenderProfile->mainMatchList, renderData, pos,
@@ -358,6 +378,7 @@ bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimit
           && worldCoords.max()[0] >= (float)pos[0] + 0.999f && worldCoords.max()[1] >= (float)pos[1] + 0.999f
           && pieceRectOpaque(piecePair.first, textureCoords))
         *opaqueCell = true;
+      noteOpaque(zLevel, color[3] == 255 && pieceQuadOpaque(piecePair.first, textureCoords));
       producedPiece = true;
       quadList.emplace_back(std::in_place_type_t<RenderQuad>(), std::move(texture),
           worldCoords.min(),
@@ -375,7 +396,8 @@ bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimit
   if (modRenderProfile) {
     auto modColorVariant = modRenderProfile->multiColor ? materialColorVariant : 0;
     uint32_t variance = staticRandomU32(renderData.geometry.xwrap(pos[0]), pos[1], (int)terrainLayer, "mod");
-    auto& quadList = primitives[modZLevel(modRenderProfile->zLevel, mod, modHue, modColorVariant)];
+    QuadZLevel zLevel = modZLevel(modRenderProfile->zLevel, mod, modHue, modColorVariant);
+    auto& quadList = primitives[zLevel];
 
     MaterialPieceResultList pieces;
     determineMatchingPieces(pieces, &occlude, materialDatabase, modRenderProfile->mainMatchList, renderData, pos,
@@ -392,6 +414,7 @@ bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimit
           && worldCoords.max()[0] >= (float)pos[0] + 0.999f && worldCoords.max()[1] >= (float)pos[1] + 0.999f
           && pieceRectOpaque(piecePair.first, textureCoords))
         *opaqueCell = true;
+      noteOpaque(zLevel, color[3] == 255 && pieceQuadOpaque(piecePair.first, textureCoords));
       producedPiece = true;
       quadList.emplace_back(std::in_place_type_t<RenderQuad>(), std::move(texture),
           worldCoords.min(), textureCoords.min(),
@@ -403,6 +426,7 @@ bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimit
   }
 
   if (materialRenderProfile && damageLevel > 0 && isBlock) {
+    noteOpaque(damageZLevel(), false);
     auto& quadList = primitives[damageZLevel()];
     auto const& crackingImage = materialRenderProfile->damageImage(damageLevel, damageType);
 
@@ -463,6 +487,62 @@ bool TilePainter::pieceRectOpaque(MaterialRenderPieceConstPtr const& piece, Rect
   if (m_opaquePieces.size() > 4096)
     m_opaquePieces.clear();
   m_opaquePieces.set(key, opaque);
+  return opaque;
+}
+
+bool TilePainter::pieceQuadOpaque(MaterialRenderPieceConstPtr const& piece, RectF const& texCoords) {
+  int x0 = (int)std::floor(texCoords.xMin() + 0.001f), y0 = (int)std::floor(texCoords.yMin() + 0.001f);
+  int x1 = (int)std::ceil(texCoords.xMax() - 0.001f), y1 = (int)std::ceil(texCoords.yMax() - 0.001f);
+  if (x1 <= x0 || y1 <= y0)
+    return false;
+
+  String key = strf("{}?{};{};{};{}", piece->texture, x0, y0, x1, y1);
+  if (auto found = m_opaqueQuads.ptr(key))
+    return *found;
+
+  bool opaque = false;
+  if (auto image = Root::singleton().assets()->tryImage(AssetPath(piece->texture))) {
+    if (x0 >= 0 && y0 >= 0 && x1 <= (int)image->width() && y1 <= (int)image->height()) {
+      if (image->pixelFormat() == PixelFormat::RGBA32 || image->pixelFormat() == PixelFormat::BGRA32) {
+        opaque = true;
+        unsigned width = image->width(), height = image->height();
+        uint8_t const* data = image->data();
+        // Every texel inside the piece rectangle must be fully opaque.
+        for (int y = y0; y < y1 && opaque; ++y) {
+          uint8_t const* row = data + (size_t)y * width * 4;
+          for (int x = x0; x < x1; ++x)
+            if (row[x * 4 + 3] != 255) {
+              opaque = false;
+              break;
+            }
+        }
+        // A one texel border may be sampled at the edges of the quad; partial alpha there could be
+        // sampled too, so only full or zero alpha keeps the result identical without blending.
+        int bx0 = std::max(0, x0 - 1), bx1 = std::min((int)width, x1 + 1);
+        int by0 = std::max(0, y0 - 1), by1 = std::min((int)height, y1 + 1);
+        for (int y = by0; y < by1 && opaque; ++y) {
+          uint8_t const* row = data + (size_t)y * width * 4;
+          bool insideY = (y >= y0 && y < y1);
+          for (int x = bx0; x < bx1; ++x) {
+            if (insideY && x >= x0 && x < x1)
+              continue;
+            uint8_t alpha = row[x * 4 + 3];
+            if (alpha != 0 && alpha != 255) {
+              opaque = false;
+              break;
+            }
+          }
+        }
+      } else {
+        // Image formats without an alpha channel are fully opaque.
+        opaque = true;
+      }
+    }
+  }
+
+  if (m_opaqueQuads.size() > 4096)
+    m_opaqueQuads.clear();
+  m_opaqueQuads.set(key, opaque);
   return opaque;
 }
 

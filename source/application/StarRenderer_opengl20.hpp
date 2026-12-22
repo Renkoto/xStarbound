@@ -54,7 +54,7 @@ public:
 
   List<RenderPrimitive>& immediatePrimitives() override;
   void render(RenderPrimitive primitive) override;
-  void renderBuffer(RenderBufferPtr const& renderBuffer, Mat3F const& transformation) override;
+  void renderBuffer(RenderBufferPtr const& renderBuffer, Mat3F const& transformation, bool replace) override;
 
   void flush() override;
 
@@ -260,7 +260,7 @@ private:
 
   void flushImmediatePrimitives();
 
-  void renderGlBuffer(GlRenderBuffer const& renderBuffer, Mat3F const& transformation);
+  void renderGlBuffer(GlRenderBuffer const& renderBuffer, Mat3F const& transformation, bool replace = false);
 
   void setupGlUniforms(Effect& effect);
   void applyBlendMode(BlendMode mode);

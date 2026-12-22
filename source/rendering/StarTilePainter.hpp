@@ -81,7 +81,12 @@ private:
     float textureMovementFactor;
   };
 
-  typedef HashMap<TerrainLayer, HashMap<QuadZLevel, RenderBufferPtr>> TerrainLayerBuffers;
+  struct TerrainLayerBuffer {
+    RenderBufferPtr buffer;
+    // Every quad of the buffer covers its pixels fully, so it can be drawn without blending.
+    bool opaque = false;
+  };
+  typedef HashMap<TerrainLayer, HashMap<QuadZLevel, TerrainLayerBuffer>> TerrainLayerBuffers;
 
   struct TerrainChunk {
     TerrainLayerBuffers layers;
@@ -112,9 +117,12 @@ private:
 
   bool produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimitive>>& primitives,
       TerrainLayer terrainLayer, Vec2I const& pos, WorldRenderData const& renderData, String const& renderDirectives = "",
-      bool* opaqueCell = nullptr);
+      bool* opaqueCell = nullptr, HashMap<QuadZLevel, bool>* opaqueFlags = nullptr);
   // True when every texel of the given piece texture rectangle has full alpha.
   bool pieceRectOpaque(MaterialRenderPieceConstPtr const& piece, RectF const& texCoords);
+  // True when every texel a piece quad can sample is fully opaque or fully transparent, and no
+  // partially transparent texel can be sampled at its edges.
+  bool pieceQuadOpaque(MaterialRenderPieceConstPtr const& piece, RectF const& texCoords);
   void produceLiquidPrimitives(HashMap<LiquidId, List<RenderPrimitive>>& primitives, Vec2I const& pos, WorldRenderData const& renderData, String const& renderDirectives = "");
 
   float liquidDrawLevel(float liquidLevel) const;
@@ -126,6 +134,7 @@ private:
 
   HashTtlCache<TextureKey, TexturePtr, TextureKeyHash> m_textureCache;
   HashMap<String, bool> m_opaquePieces;
+  HashMap<String, bool> m_opaqueQuads;
   HashTtlCache<pair<Vec2I, ChunkHash>, shared_ptr<TerrainChunk const>> m_terrainChunkCache;
   HashTtlCache<pair<Vec2I, ChunkHash>, shared_ptr<LiquidChunk const>> m_liquidChunkCache;
 
