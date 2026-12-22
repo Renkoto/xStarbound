@@ -30,6 +30,8 @@ struct ImageSoftness {
   Vec2F size;
   size_t nonzeroTexels = 0;
   size_t hardSteps = 0;
+  // Pixel format of the loaded image, or why it could not be analysed.
+  String format;
 };
 
 class DrawablePainter {

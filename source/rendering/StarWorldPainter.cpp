@@ -810,6 +810,17 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
       if (drawable.isImage() && (canBuffer || debug)) {
         AssetPath const& imagePath = drawable.imagePart().image;
         ImageSoftness info = m_drawablePainter->imageSoftness(imagePath);
+        if (debug && !m_loggedParticleImages.ptr(imagePath)) {
+          m_loggedParticleImages.set(imagePath, true);
+          if (info.valid)
+            Logger::info("Particle image '{}': {}x{} {}, {:.1f}% non-transparent, {} hard steps, {}",
+                AssetPath::join(imagePath), (int)info.size[0], (int)info.size[1], info.format,
+                info.nonzeroTexels ? 100.0 * info.nonzeroTexels / ((double)info.size[0] * info.size[1]) : 0.0,
+                info.hardSteps, info.soft ? "soft" : "hard-edged");
+          else
+            Logger::info("Particle image '{}': not analysed ({}), drawn at full resolution",
+                AssetPath::join(imagePath), info.format);
+        }
         if (info.valid) {
           ++frameTextured;
           auto const& transformation = drawable.imagePart().transformation;
@@ -821,13 +832,6 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
           double height = axisY.magnitude() * zoom;
           screenAreaPx = width * height;
           frameArea += screenAreaPx / screenArea;
-          if (debug && !m_loggedParticleImages.ptr(imagePath)) {
-            m_loggedParticleImages.set(imagePath, true);
-            Logger::info("Particle image '{}': {}x{}, {:.1f}% non-transparent, {} hard steps, {}",
-                AssetPath::join(imagePath), (int)info.size[0], (int)info.size[1],
-                info.nonzeroTexels ? 100.0 * info.nonzeroTexels / ((double)info.size[0] * info.size[1]) : 0.0,
-                info.hardSteps, info.soft ? "soft" : "hard-edged");
-          }
           if (canBuffer && info.soft && std::min(width, height) >= (double)m_softParticleMinPixels) {
             soft = true;
             frameSoftArea += screenAreaPx / screenArea;

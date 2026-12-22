@@ -162,46 +162,76 @@ ImageSoftness DrawablePainter::imageSoftness(AssetPath const& path) {
 
   ImageSoftness info;
   auto image = Root::singleton().assets()->tryImage(path);
-  if (image && (image->pixelFormat() == PixelFormat::RGBA32 || image->pixelFormat() == PixelFormat::BGRA32)) {
-    info.valid = true;
-    unsigned width = image->width(), height = image->height();
-    info.size = Vec2F((float)width, (float)height);
-    uint8_t const* data = image->data();
-    auto premul = [&](unsigned x, unsigned y, int out[4]) {
-      uint8_t const* px = data + ((size_t)y * width + x) * 4;
-      out[0] = px[0] * px[3] / 255;
-      out[1] = px[1] * px[3] / 255;
-      out[2] = px[2] * px[3] / 255;
-      out[3] = px[3];
-    };
-    size_t nonzero = 0, hardSteps = 0;
-    for (unsigned y = 0; y < height; ++y) {
-      uint8_t const* row = data + (size_t)y * width * 4;
-      for (unsigned x = 0; x < width; ++x) {
-        int a[4];
-        premul(x, y, a);
-        for (int dir = 0; dir < 2; ++dir) {
-          unsigned nx = x + (dir == 0 ? 1 : 0), ny = y + (dir == 1 ? 1 : 0);
-          if (nx >= width || ny >= height)
-            continue;
-          int b[4];
-          premul(nx, ny, b);
-          int diff = 0;
-          for (int c = 0; c < 4; ++c)
-            diff = std::max(diff, std::abs(a[c] - b[c]));
-          if (diff > m_softSharpThreshold)
-            ++hardSteps;
-        }
-        if (row[x * 4 + 3] == 0)
-          continue;
-        ++nonzero;
+  if (!image) {
+    info.format = "missing";
+  } else {
+    PixelFormat pf = image->pixelFormat();
+    bool const hasAlpha = pf == PixelFormat::RGBA32 || pf == PixelFormat::BGRA32;
+    // Particle textures are often saved without alpha (the particle colour fades them), so a 3-byte
+    // image is treated as fully opaque instead of being skipped.
+    bool const noAlpha = pf == PixelFormat::RGB24 || pf == PixelFormat::BGR24;
+    if (hasAlpha)
+      info.format = pf == PixelFormat::RGBA32 ? "RGBA32" : "BGRA32";
+    else if (noAlpha)
+      info.format = pf == PixelFormat::RGB24 ? "RGB24" : "BGR24";
+    else {
+      switch (pf) {
+        case PixelFormat::RGB_F: info.format = "RGB_F"; break;
+        case PixelFormat::RGBA_F: info.format = "RGBA_F"; break;
+        case PixelFormat::BGR_F: info.format = "BGR_F"; break;
+        case PixelFormat::BGRA_F: info.format = "BGRA_F"; break;
+        default: info.format = "unknown"; break;
       }
     }
-    info.nonzeroTexels = nonzero;
-    info.hardSteps = hardSteps;
-    // Large images with almost no hard texel steps are soft gradients (fog, dust, glows).
-    info.soft = width >= 64 && height >= 64 && nonzero > 0
-        && (double)hardSteps * 100.0 <= (double)nonzero * (double)m_softMaxHardPercent;
+    if (hasAlpha || noAlpha) {
+      info.valid = true;
+      unsigned width = image->width(), height = image->height();
+      info.size = Vec2F((float)width, (float)height);
+      uint8_t const* data = image->data();
+      size_t pixelBytes = hasAlpha ? 4 : 3;
+      auto premul = [&](unsigned x, unsigned y, int out[4]) {
+        uint8_t const* px = data + ((size_t)y * width + x) * pixelBytes;
+        if (hasAlpha) {
+          out[0] = px[0] * px[3] / 255;
+          out[1] = px[1] * px[3] / 255;
+          out[2] = px[2] * px[3] / 255;
+          out[3] = px[3];
+        } else {
+          out[0] = px[0];
+          out[1] = px[1];
+          out[2] = px[2];
+          out[3] = 255;
+        }
+      };
+      size_t nonzero = 0, hardSteps = 0;
+      for (unsigned y = 0; y < height; ++y) {
+        uint8_t const* row = data + (size_t)y * width * pixelBytes;
+        for (unsigned x = 0; x < width; ++x) {
+          int a[4];
+          premul(x, y, a);
+          for (int dir = 0; dir < 2; ++dir) {
+            unsigned nx = x + (dir == 0 ? 1 : 0), ny = y + (dir == 1 ? 1 : 0);
+            if (nx >= width || ny >= height)
+              continue;
+            int b[4];
+            premul(nx, ny, b);
+            int diff = 0;
+            for (int c = 0; c < 4; ++c)
+              diff = std::max(diff, std::abs(a[c] - b[c]));
+            if (diff > m_softSharpThreshold)
+              ++hardSteps;
+          }
+          if (hasAlpha && row[x * 4 + 3] == 0)
+            continue;
+          ++nonzero;
+        }
+      }
+      info.nonzeroTexels = nonzero;
+      info.hardSteps = hardSteps;
+      // Large images with almost no hard texel steps are soft gradients (fog, dust, glows).
+      info.soft = width >= 64 && height >= 64 && nonzero > 0
+          && (double)hardSteps * 100.0 <= (double)nonzero * (double)m_softMaxHardPercent;
+    }
   }
 
   if (m_imageSoftness.size() > 512)
