@@ -46,6 +46,9 @@ public:
   // Crop parallax quads to the non-transparent part of their images (same picture, less fill).
   void setParallaxTrim(bool trim);
   void setDebugStats(bool enabled);
+  // Largest per-texel colour step (0-255) a debris image may have to be drawn into the reduced-resolution
+  // debris buffer; images with harder edges are drawn at full resolution instead.
+  void setDebrisSharpThreshold(int threshold);
   void setDebrisHalfRes(bool enabled, float minRatio, bool quarterEnabled = false, float quarterMinRatio = 1.0f,
       bool eighthEnabled = false, float eighthMinRatio = 1.0f);
 
@@ -92,6 +95,9 @@ private:
   // coarse grid. Large debris images are mostly empty. Cached per image string.
   typedef shared_ptr<List<RectF> const> DebrisCells;
   DebrisCells debrisCells(String const& image, Vec2U textureSize);
+  // True when the image has fine, hard-edged detail that is lost (and shimmers while it moves) if it is
+  // drawn into a buffer much smaller than the screen.
+  bool debrisIsSharp(String const& image, Vec2U textureSize);
   // Rectangles (in texels) that cover every non-transparent part of a parallax image, using the same
   // grid. Returns null when the image is opaque enough that one bounds-cropped quad is cheaper.
   typedef shared_ptr<List<RectF> const> ParallaxCells;
@@ -132,6 +138,7 @@ private:
   size_t m_parallaxPlanLayers = 0;
   bool m_parallaxPlanned = false;
   bool m_debugStats = false;
+  int m_debrisSharpThreshold = 64;
   size_t m_debrisStatFrames = 0;
   size_t m_debrisStatGenerated = 0;
   size_t m_debrisStatDrawn = 0;
@@ -149,6 +156,7 @@ private:
   float m_debrisEighthResMinRatio = 1.0f;
   HashMap<AssetPath, Maybe<ParallaxBounds>> m_parallaxBounds;
   HashMap<String, DebrisCells> m_debrisCells;
+  HashMap<String, bool> m_debrisSharp;
   HashMap<AssetPath, ParallaxCells> m_parallaxCells;
   HashMap<AssetPath, Maybe<ParallaxOpaque>> m_parallaxOpaque;
   TrackerListenerPtr m_reloadTracker;

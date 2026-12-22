@@ -334,6 +334,14 @@ void EnvironmentPainter::setDebugStats(bool enabled) {
   m_debugStats = enabled;
 }
 
+void EnvironmentPainter::setDebrisSharpThreshold(int threshold) {
+  threshold = std::max(1, std::min(255, threshold));
+  if (threshold != m_debrisSharpThreshold) {
+    m_debrisSharpThreshold = threshold;
+    m_debrisSharp.clear();
+  }
+}
+
 void EnvironmentPainter::setParallaxTrim(bool trim) {
   m_parallaxTrim = trim;
 }
@@ -344,7 +352,59 @@ void EnvironmentPainter::checkReloaded() {
     m_parallaxCells.clear();
     m_parallaxOpaque.clear();
     m_debrisCells.clear();
+    m_debrisSharp.clear();
   }
+}
+
+bool EnvironmentPainter::debrisIsSharp(String const& imageName, Vec2U textureSize) {
+  if (auto found = m_debrisSharp.ptr(imageName))
+    return *found;
+
+  // When the image can't be inspected, treat it as sharp: drawing it at full resolution is always correct.
+  bool sharp = true;
+  auto image = Root::singleton().assets()->tryImage(AssetPath::split(imageName));
+  if (image && image->size() == textureSize
+      && (image->pixelFormat() == PixelFormat::RGBA32 || image->pixelFormat() == PixelFormat::BGRA32)) {
+    unsigned width = image->width(), height = image->height();
+    uint8_t const* data = image->data();
+    // Count the texel steps where the premultiplied colour jumps. Soft glows change by a few levels per
+    // texel; pixel-art dots and chunks change by most of the range.
+    size_t edges = 0;
+    auto premul = [&](unsigned x, unsigned y, int out[4]) {
+      uint8_t const* px = data + ((size_t)y * width + x) * 4;
+      out[0] = px[0] * px[3] / 255;
+      out[1] = px[1] * px[3] / 255;
+      out[2] = px[2] * px[3] / 255;
+      out[3] = px[3];
+    };
+    for (unsigned y = 0; y < height; ++y) {
+      for (unsigned x = 0; x < width; ++x) {
+        int a[4];
+        premul(x, y, a);
+        for (int dir = 0; dir < 2; ++dir) {
+          unsigned nx = x + (dir == 0 ? 1 : 0), ny = y + (dir == 1 ? 1 : 0);
+          if (nx >= width || ny >= height)
+            continue;
+          int b[4];
+          premul(nx, ny, b);
+          int diff = 0;
+          for (int c = 0; c < 4; ++c)
+            diff = std::max(diff, std::abs(a[c] - b[c]));
+          if (diff > m_debrisSharpThreshold)
+            ++edges;
+        }
+      }
+    }
+    sharp = edges >= 4;
+    if (m_debugStats)
+      Logger::info("Debris image '{}': {} hard texel steps (threshold {}), drawn at {} resolution when the debris buffer is reduced",
+          imageName, edges, m_debrisSharpThreshold, sharp ? "full" : "reduced");
+  }
+
+  if (m_debrisSharp.size() > 256)
+    m_debrisSharp.clear();
+  m_debrisSharp.set(imageName, sharp);
+  return sharp;
 }
 
 EnvironmentPainter::DebrisCells EnvironmentPainter::debrisCells(String const& imageName, Vec2U textureSize) {
@@ -735,6 +795,11 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
     float pixelRatio = viewPixelRatio / (float)resolutionDiv;
     Vec2F screenSize = smallBuffer ? Vec2F(m_renderer->currentFrameBufferSize()) : viewScreenSize;
 
+    // Fields are generated once and drawn in up to two passes. With a reduced-resolution buffer, the first pass
+    // draws the soft images into it (pass 1); the images with hard-edged detail are drawn afterwards at full
+    // resolution (pass 2), because a buffer that small cannot hold them and they shimmer as they move.
+    List<function<void(int, float, Vec2F const&)>> fieldDraws;
+
     JsonArray debrisFields = sky.settings.queryArray("spaceDebrisFields");
     for (size_t i = 0; i < debrisFields.size(); ++i) {
       Json debrisField = debrisFields[i];
@@ -752,17 +817,20 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
         TexturePtr texture;
         Vec2F size;
         DebrisCells cells;
+        bool sharp;
       };
       Vec2U biggest = Vec2U();
-      HashMap<String, DebrisImage> imageInfo;
+      auto imageInfoPtr = make_shared<HashMap<String, DebrisImage>>();
       for (Json const& json : imageOptions) {
         TexturePtr texture = m_textureGroup->loadTexture(*json.stringPtr());
         if (!texture) continue;
         biggest = biggest.piecewiseMax(texture->size());
-        DebrisImage info{texture, Vec2F(texture->size()), {}};
+        DebrisImage info{texture, Vec2F(texture->size()), {}, false};
         if (m_parallaxTrim)
           info.cells = debrisCells(*json.stringPtr(), texture->size());
-        imageInfo.insert(*json.stringPtr(), std::move(info));
+        if (smallBuffer)
+          info.sharp = debrisIsSharp(*json.stringPtr(), texture->size());
+        imageInfoPtr->insert(*json.stringPtr(), std::move(info));
       }
 
       float screenBuffer = ceil((float)biggest.max() * (float)Constants::sqrt2);
@@ -775,63 +843,76 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
 
             return pair<StringView, float>(debrisImage, debrisAngularVelocity);
           });
+      auto itemsPtr = make_shared<decltype(debrisItems)>(std::move(debrisItems));
 
       Vec2D debrisPositionOffset = viewMin + velocityOffset;
 
-      for (auto& debrisItem : debrisItems) {
-        Vec2F debrisPosition = rotMatrix.transformVec2(Vec2F(debrisItem.first - debrisPositionOffset));
+      fieldDraws.append([this, &sky, rotMatrix, itemsPtr, imageInfoPtr, imageOptions, debrisPositionOffset]
+          (int pass, float pixelRatio, Vec2F const& screenSize) {
+        for (auto& debrisItem : *itemsPtr) {
+          Vec2F debrisPosition = rotMatrix.transformVec2(Vec2F(debrisItem.first - debrisPositionOffset));
 
-        // The field is padded by the biggest sprite on every side, so most of the generated
-        // items are far off screen. Skip the ones whose rotated bounds can't reach the screen.
-        auto infoIt = imageInfo.find(debrisItem.second.first);
-        if (infoIt == imageInfo.end())
-          continue;
-        DebrisImage const& info = infoIt->second;
-        Vec2F spriteSize = info.size * pixelRatio;
-        float radius = spriteSize.magnitude() / 2;
-        Vec2F screenPosition = debrisPosition * pixelRatio;
-        ++m_debrisStatGenerated;
-        if (screenPosition[0] + radius < 0 || screenPosition[0] - radius > screenSize[0]
-            || screenPosition[1] + radius < 0 || screenPosition[1] - radius > screenSize[1])
-          continue;
-        ++m_debrisStatDrawn;
-
-        float debrisAngle = fmod(Constants::deg2rad * debrisItem.second.second * sky.epochTime, Constants::pi * 2) + sky.starRotation;
-
-        if (!info.cells) {
-          m_debrisStatArea += spriteSize[0] * spriteSize[1];
-          drawOrbiter(pixelRatio, screenSize, sky, {SkyOrbiterType::SpaceDebris, 1.0f, debrisAngle, debrisItem.second.first, debrisPosition});
-          continue;
-        }
-
-        // Draw only the parts of the image that have something in them, and only those that can be seen.
-        Mat3F renderMatrix = Mat3F::rotation(debrisAngle, screenPosition);
-        Vec2F halfSize = info.size / 2;
-        for (RectF const& cell : *info.cells) {
-          Vec2F p0 = screenPosition + (cell.min() - halfSize) * pixelRatio;
-          Vec2F p2 = screenPosition + (cell.max() - halfSize) * pixelRatio;
-          Vec2F p1 = Vec2F(p2[0], p0[1]);
-          Vec2F p3 = Vec2F(p0[0], p2[1]);
-          p0 = renderMatrix.transformVec2(p0);
-          p1 = renderMatrix.transformVec2(p1);
-          p2 = renderMatrix.transformVec2(p2);
-          p3 = renderMatrix.transformVec2(p3);
-          float minX = std::min(std::min(p0[0], p1[0]), std::min(p2[0], p3[0]));
-          float maxX = std::max(std::max(p0[0], p1[0]), std::max(p2[0], p3[0]));
-          float minY = std::min(std::min(p0[1], p1[1]), std::min(p2[1], p3[1]));
-          float maxY = std::max(std::max(p0[1], p1[1]), std::max(p2[1], p3[1]));
-          if (maxX < 0 || minX > screenSize[0] || maxY < 0 || minY > screenSize[1])
+          // The field is padded by the biggest sprite on every side, so most of the generated
+          // items are far off screen. Skip the ones whose rotated bounds can't reach the screen.
+          auto infoIt = imageInfoPtr->find(debrisItem.second.first);
+          if (infoIt == imageInfoPtr->end())
             continue;
-          m_debrisStatArea += (double)(cell.width() * cell.height()) * pixelRatio * pixelRatio;
-          m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), info.texture,
-              p0, Vec2F(cell.xMin(), cell.yMin()),
-              p1, Vec2F(cell.xMax(), cell.yMin()),
-              p2, Vec2F(cell.xMax(), cell.yMax()),
-              p3, Vec2F(cell.xMin(), cell.yMax()),
-              Vec4B(255, 255, 255, 255), 0.0f);
+          DebrisImage const& info = infoIt->second;
+          if (pass == 1 && info.sharp)
+            continue;
+          if (pass == 2 && !info.sharp)
+            continue;
+          Vec2F spriteSize = info.size * pixelRatio;
+          float radius = spriteSize.magnitude() / 2;
+          Vec2F screenPosition = debrisPosition * pixelRatio;
+          if (pass != 2)
+            ++m_debrisStatGenerated;
+          if (screenPosition[0] + radius < 0 || screenPosition[0] - radius > screenSize[0]
+              || screenPosition[1] + radius < 0 || screenPosition[1] - radius > screenSize[1])
+            continue;
+          if (pass != 2)
+            ++m_debrisStatDrawn;
+
+          float debrisAngle = fmod(Constants::deg2rad * debrisItem.second.second * sky.epochTime, Constants::pi * 2) + sky.starRotation;
+
+          if (!info.cells) {
+            m_debrisStatArea += spriteSize[0] * spriteSize[1];
+            drawOrbiter(pixelRatio, screenSize, sky, {SkyOrbiterType::SpaceDebris, 1.0f, debrisAngle, debrisItem.second.first, debrisPosition});
+            continue;
+          }
+
+          // Draw only the parts of the image that have something in them, and only those that can be seen.
+          Mat3F renderMatrix = Mat3F::rotation(debrisAngle, screenPosition);
+          Vec2F halfSize = info.size / 2;
+          for (RectF const& cell : *info.cells) {
+            Vec2F p0 = screenPosition + (cell.min() - halfSize) * pixelRatio;
+            Vec2F p2 = screenPosition + (cell.max() - halfSize) * pixelRatio;
+            Vec2F p1 = Vec2F(p2[0], p0[1]);
+            Vec2F p3 = Vec2F(p0[0], p2[1]);
+            p0 = renderMatrix.transformVec2(p0);
+            p1 = renderMatrix.transformVec2(p1);
+            p2 = renderMatrix.transformVec2(p2);
+            p3 = renderMatrix.transformVec2(p3);
+            float minX = std::min(std::min(p0[0], p1[0]), std::min(p2[0], p3[0]));
+            float maxX = std::max(std::max(p0[0], p1[0]), std::max(p2[0], p3[0]));
+            float minY = std::min(std::min(p0[1], p1[1]), std::min(p2[1], p3[1]));
+            float maxY = std::max(std::max(p0[1], p1[1]), std::max(p2[1], p3[1]));
+            if (maxX < 0 || minX > screenSize[0] || maxY < 0 || minY > screenSize[1])
+              continue;
+            m_debrisStatArea += (double)(cell.width() * cell.height()) * pixelRatio * pixelRatio;
+            m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), info.texture,
+                p0, Vec2F(cell.xMin(), cell.yMin()),
+                p1, Vec2F(cell.xMax(), cell.yMin()),
+                p2, Vec2F(cell.xMax(), cell.yMax()),
+                p3, Vec2F(cell.xMin(), cell.yMax()),
+                Vec4B(255, 255, 255, 255), 0.0f);
+          }
         }
-      }
+      });
     }
+
+    for (auto& draw : fieldDraws)
+      draw(smallBuffer ? 1 : 0, pixelRatio, screenSize);
 
     m_renderer->flush();
 
@@ -850,6 +931,13 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
         m_renderer->flush();
       }
       m_renderer->switchEffectConfig(previousEffect);
+
+      // Images with hard-edged detail go straight onto the world at full resolution.
+      if (m_debugStats)
+        m_renderer->gpuTimerMark("debrisSharp");
+      for (auto& draw : fieldDraws)
+        draw(2, viewPixelRatio, viewScreenSize);
+      m_renderer->flush();
     }
 
     if (m_debugStats && ++m_debrisStatFrames >= 300) {
