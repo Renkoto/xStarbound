@@ -607,7 +607,7 @@ bool TilePainter::parallaxVisibleRects(WorldCamera const& camera, List<RectI>& o
   for (auto const& o : open)
     finished.append(o);
 
-  if (finished.size() > 128)
+  if (finished.size() > 256)
     return false;
 
   Vec2U screenSize = camera.screenSize();

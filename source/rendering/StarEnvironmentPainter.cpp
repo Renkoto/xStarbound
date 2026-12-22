@@ -593,7 +593,7 @@ Maybe<EnvironmentPainter::ParallaxOpaque> EnvironmentPainter::parallaxOpaque(Ass
       finished.append(o);
 
     // Keep the largest rectangles; a few big ones save more fill than many tiny ones cost to test.
-    constexpr size_t MaxRects = 32;
+    constexpr size_t MaxRects = 64;
     if (finished.size() > MaxRects) {
       std::partial_sort(finished.begin(), finished.begin() + MaxRects, finished.end(),
           [](Run const& a, Run const& b) {
@@ -1182,7 +1182,7 @@ void EnvironmentPainter::planParallaxLayers(
                   int ix1 = std::min((int)screenSize[0], (int)std::ceil(x1 - 0.5f) - 1);
                   int iy0 = std::max(0, (int)std::ceil(y0 - 0.5f) + 1);
                   int iy1 = std::min((int)screenSize[1], (int)std::ceil(y1 - 0.5f) - 1);
-                  if (ix1 > ix0 && iy1 > iy0 && pendingLayer.opaque.size() < 128)
+                  if (ix1 > ix0 && iy1 > iy0 && pendingLayer.opaque.size() < 256)
                     pendingLayer.opaque.append(RectI(ix0, iy0, ix1, iy1));
                 }
               }
@@ -1247,7 +1247,7 @@ void EnvironmentPainter::planParallaxLayers(
 
   // Clip every quad against the opaque screen areas of the layers above it, so hidden pixels are
   // not shaded or blended at all. Then draw the layers in the original (back to front) order.
-  constexpr size_t MaxPieces = 128;
+  constexpr size_t MaxPieces = 256;
   auto& occluders = m_parallaxOccluders;
   int screenW = (int)screenSize[0], screenH = (int)screenSize[1];
   for (size_t li = pending.size(); li-- > 0;) {
@@ -1302,7 +1302,7 @@ void EnvironmentPainter::planParallaxLayers(
       }
     }
     for (auto const& occ : layer.opaque) {
-      if (occluders.size() >= 512)
+      if (occluders.size() >= 1024)
         break;
       occluders.append(occ);
     }
