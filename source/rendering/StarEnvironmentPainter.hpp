@@ -95,9 +95,15 @@ private:
   // coarse grid. Large debris images are mostly empty. Cached per image string.
   typedef shared_ptr<List<RectF> const> DebrisCells;
   DebrisCells debrisCells(String const& image, Vec2U textureSize);
-  // True when the image has fine, hard-edged detail that is lost (and shimmers while it moves) if it is
-  // drawn into a buffer much smaller than the screen.
-  bool debrisIsSharp(String const& image, Vec2U textureSize);
+  // The used 16px cells of a debris image, split into soft ones (fine in a buffer much smaller than the screen)
+  // and ones with fine hard-edged detail, which are lost and shimmer while moving unless drawn at full resolution.
+  struct DebrisCellSplit {
+    DebrisCells all;
+    DebrisCells soft;
+    DebrisCells sharp;
+    bool wholeSharp = false; // sharp covers the whole image (not worth splitting, or the image can't be inspected)
+  };
+  DebrisCellSplit debrisCellSplit(String const& image, Vec2U textureSize);
   // Rectangles (in texels) that cover every non-transparent part of a parallax image, using the same
   // grid. Returns null when the image is opaque enough that one bounds-cropped quad is cheaper.
   typedef shared_ptr<List<RectF> const> ParallaxCells;
@@ -143,6 +149,7 @@ private:
   size_t m_debrisStatGenerated = 0;
   size_t m_debrisStatDrawn = 0;
   double m_debrisStatArea = 0;
+  double m_debrisStatSharpArea = 0;
 
   size_t m_parallaxStatFrames = 0;
   double m_parallaxStatArea = 0;
@@ -155,8 +162,7 @@ private:
   bool m_debrisEighthRes = false;
   float m_debrisEighthResMinRatio = 1.0f;
   HashMap<AssetPath, Maybe<ParallaxBounds>> m_parallaxBounds;
-  HashMap<String, DebrisCells> m_debrisCells;
-  HashMap<String, bool> m_debrisSharp;
+  HashMap<String, DebrisCellSplit> m_debrisSplit;
   HashMap<AssetPath, ParallaxCells> m_parallaxCells;
   HashMap<AssetPath, Maybe<ParallaxOpaque>> m_parallaxOpaque;
   TrackerListenerPtr m_reloadTracker;

@@ -338,7 +338,7 @@ void EnvironmentPainter::setDebrisSharpThreshold(int threshold) {
   threshold = std::max(1, std::min(255, threshold));
   if (threshold != m_debrisSharpThreshold) {
     m_debrisSharpThreshold = threshold;
-    m_debrisSharp.clear();
+    m_debrisSplit.clear();
   }
 }
 
@@ -351,68 +351,74 @@ void EnvironmentPainter::checkReloaded() {
     m_parallaxBounds.clear();
     m_parallaxCells.clear();
     m_parallaxOpaque.clear();
-    m_debrisCells.clear();
-    m_debrisSharp.clear();
+    m_debrisSplit.clear();
   }
 }
 
-bool EnvironmentPainter::debrisIsSharp(String const& imageName, Vec2U textureSize) {
-  if (auto found = m_debrisSharp.ptr(imageName))
-    return *found;
-
-  // When the image can't be inspected, treat it as sharp: drawing it at full resolution is always correct.
-  bool sharp = true;
-  auto image = Root::singleton().assets()->tryImage(AssetPath::split(imageName));
-  if (image && image->size() == textureSize
-      && (image->pixelFormat() == PixelFormat::RGBA32 || image->pixelFormat() == PixelFormat::BGRA32)) {
-    unsigned width = image->width(), height = image->height();
-    uint8_t const* data = image->data();
-    // Count the texel steps where the premultiplied colour jumps. Soft glows change by a few levels per
-    // texel; pixel-art dots and chunks change by most of the range.
-    size_t edges = 0;
-    auto premul = [&](unsigned x, unsigned y, int out[4]) {
-      uint8_t const* px = data + ((size_t)y * width + x) * 4;
-      out[0] = px[0] * px[3] / 255;
-      out[1] = px[1] * px[3] / 255;
-      out[2] = px[2] * px[3] / 255;
-      out[3] = px[3];
-    };
-    for (unsigned y = 0; y < height; ++y) {
-      for (unsigned x = 0; x < width; ++x) {
-        int a[4];
-        premul(x, y, a);
-        for (int dir = 0; dir < 2; ++dir) {
-          unsigned nx = x + (dir == 0 ? 1 : 0), ny = y + (dir == 1 ? 1 : 0);
-          if (nx >= width || ny >= height)
-            continue;
-          int b[4];
-          premul(nx, ny, b);
-          int diff = 0;
-          for (int c = 0; c < 4; ++c)
-            diff = std::max(diff, std::abs(a[c] - b[c]));
-          if (diff > m_debrisSharpThreshold)
-            ++edges;
+// Merges the used cells of a grid into rectangles: horizontal runs first, then identical runs on consecutive rows.
+// Returns nothing when the result would need more than maxRects rectangles.
+static shared_ptr<List<RectF> const> mergeDebrisCells(List<uint8_t> const& used, unsigned cols, unsigned rows, unsigned cell,
+    unsigned width, unsigned height, size_t maxRects, bool boundingBoxFallback) {
+  struct Run { unsigned x0, x1, y0, y1; };
+  List<Run> open, finished;
+  for (unsigned cy = 0; cy < rows; ++cy) {
+    List<Run> current;
+    for (unsigned cx = 0; cx < cols;) {
+      if (!used[cy * cols + cx]) { ++cx; continue; }
+      unsigned start = cx;
+      while (cx < cols && used[cy * cols + cx]) ++cx;
+      current.append({start, cx, cy, cy + 1});
+    }
+    List<Run> nextOpen;
+    for (auto const& run : current) {
+      bool merged = false;
+      for (auto& o : open) {
+        if (o.x0 == run.x0 && o.x1 == run.x1 && o.y1 == cy) {
+          o.y1 = cy + 1;
+          nextOpen.append(o);
+          o.x0 = o.x1 = 0; // consumed
+          merged = true;
+          break;
         }
       }
+      if (!merged)
+        nextOpen.append(run);
     }
-    sharp = edges >= 4;
-    if (m_debugStats)
-      Logger::info("Debris image '{}': {} hard texel steps (threshold {}), drawn at {} resolution when the debris buffer is reduced",
-          imageName, edges, m_debrisSharpThreshold, sharp ? "full" : "reduced");
+    for (auto const& o : open)
+      if (o.x1 != 0)
+        finished.append(o);
+    open = std::move(nextOpen);
   }
+  for (auto const& o : open)
+    finished.append(o);
 
-  if (m_debrisSharp.size() > 256)
-    m_debrisSharp.clear();
-  m_debrisSharp.set(imageName, sharp);
-  return sharp;
+  auto rects = make_shared<List<RectF>>();
+  if (finished.size() <= maxRects) {
+    for (auto const& run : finished)
+      rects->append(RectF(Vec2F(run.x0 * cell, run.y0 * cell), Vec2F(std::min(width, run.x1 * cell), std::min(height, run.y1 * cell))));
+  } else if (boundingBoxFallback) {
+    unsigned x0 = cols, x1 = 0, y0 = rows, y1 = 0;
+    for (auto const& run : finished) {
+      x0 = std::min(x0, run.x0); x1 = std::max(x1, run.x1);
+      y0 = std::min(y0, run.y0); y1 = std::max(y1, run.y1);
+    }
+    rects->append(RectF(Vec2F(x0 * cell, y0 * cell), Vec2F(std::min(width, x1 * cell), std::min(height, y1 * cell))));
+  } else {
+    return {};
+  }
+  return rects;
 }
 
-EnvironmentPainter::DebrisCells EnvironmentPainter::debrisCells(String const& imageName, Vec2U textureSize) {
-  if (auto found = m_debrisCells.ptr(imageName))
+EnvironmentPainter::DebrisCellSplit EnvironmentPainter::debrisCellSplit(String const& imageName, Vec2U textureSize) {
+  if (auto found = m_debrisSplit.ptr(imageName))
     return *found;
 
-  auto fullImage = make_shared<List<RectF> const>(List<RectF>{RectF::withSize(Vec2F(), Vec2F(textureSize))});
-  DebrisCells result = fullImage;
+  // When the image can't be inspected, draw all of it, at full resolution when the debris buffer is reduced.
+  DebrisCellSplit result;
+  result.all = make_shared<List<RectF> const>(List<RectF>{RectF::withSize(Vec2F(), Vec2F(textureSize))});
+  result.sharp = result.all;
+  result.soft = make_shared<List<RectF> const>();
+  result.wholeSharp = true;
 
   auto image = Root::singleton().assets()->tryImage(AssetPath::split(imageName));
   if (image && image->size() == textureSize
@@ -422,12 +428,40 @@ EnvironmentPainter::DebrisCells EnvironmentPainter::debrisCells(String const& im
     unsigned width = image->width(), height = image->height();
     unsigned cols = (width + cell - 1) / cell, rows = (height + cell - 1) / cell;
     List<uint8_t> used(cols * rows, 0);
+    List<uint8_t> hard(cols * rows, 0);
     uint8_t const* data = image->data();
-    size_t usedCount = 0;
-    size_t nonzeroTexels = 0, opaqueTexels = 0;
+    size_t nonzeroTexels = 0, opaqueTexels = 0, hardSteps = 0;
+    auto premul = [&](unsigned x, unsigned y, int out[4]) {
+      uint8_t const* px = data + ((size_t)y * width + x) * 4;
+      out[0] = px[0] * px[3] / 255;
+      out[1] = px[1] * px[3] / 255;
+      out[2] = px[2] * px[3] / 255;
+      out[3] = px[3];
+    };
     for (unsigned y = 0; y < height; ++y) {
       uint8_t const* row = data + (size_t)y * width * 4;
       for (unsigned x = 0; x < width; ++x) {
+        int a[4];
+        premul(x, y, a);
+
+        // A hard step to the next texel on the right or below marks the cells of both texels. Soft glows change
+        // by a few levels per texel; pixel-art dots and chunks change by most of the range.
+        for (int dir = 0; dir < 2; ++dir) {
+          unsigned nx = x + (dir == 0 ? 1 : 0), ny = y + (dir == 1 ? 1 : 0);
+          if (nx >= width || ny >= height)
+            continue;
+          int b[4];
+          premul(nx, ny, b);
+          int diff = 0;
+          for (int c = 0; c < 4; ++c)
+            diff = std::max(diff, std::abs(a[c] - b[c]));
+          if (diff > m_debrisSharpThreshold) {
+            ++hardSteps;
+            hard[(y / cell) * cols + x / cell] = 1;
+            hard[(ny / cell) * cols + nx / cell] = 1;
+          }
+        }
+
         if (row[x * 4 + 3] == 0)
           continue;
         ++nonzeroTexels;
@@ -438,77 +472,64 @@ EnvironmentPainter::DebrisCells EnvironmentPainter::debrisCells(String const& im
         unsigned cy0 = (y >= margin ? y - margin : 0) / cell, cy1 = std::min(height - 1, y + margin) / cell;
         for (unsigned cy = cy0; cy <= cy1; ++cy)
           for (unsigned cx = cx0; cx <= cx1; ++cx)
-            if (!used[cy * cols + cx]) {
-              used[cy * cols + cx] = 1;
-              ++usedCount;
-            }
+            used[cy * cols + cx] = 1;
+      }
+    }
+
+    // Cells with hard steps are drawn at full resolution, the rest in the reduced buffer.
+    List<uint8_t> softCells(cols * rows, 0), sharpCells(cols * rows, 0);
+    size_t usedCount = 0, sharpCount = 0;
+    for (size_t i = 0; i < used.size(); ++i) {
+      if (!used[i])
+        continue;
+      ++usedCount;
+      if (hard[i]) {
+        sharpCells[i] = 1;
+        ++sharpCount;
+      } else {
+        softCells[i] = 1;
+      }
+    }
+
+    if (usedCount == 0) {
+      result.all = make_shared<List<RectF> const>();
+      result.soft = result.all;
+      result.sharp = result.all;
+      result.wholeSharp = false;
+    } else {
+      // Too many pieces costs more than it saves, so fall back to the bounding box.
+      result.all = mergeDebrisCells(used, cols, rows, cell, width, height, 192, true);
+      result.soft = mergeDebrisCells(softCells, cols, rows, cell, width, height, 192, true);
+      // A bounding box would turn scattered specks into one big full-resolution rectangle, so when the sharp
+      // cells don't merge into a modest number of rectangles, draw the whole image at full resolution instead.
+      auto sharp = mergeDebrisCells(sharpCells, cols, rows, cell, width, height, 128, false);
+      if (sharp) {
+        result.sharp = sharp;
+        result.wholeSharp = false;
+      } else {
+        result.sharp = result.all;
+        result.soft = make_shared<List<RectF> const>();
+        result.wholeSharp = true;
       }
     }
 
     if (m_debugStats)
-      Logger::info("Debris image '{}': {}x{}, {:.1f}% non-transparent, {:.1f}% fully opaque, {:.1f}% of 16px cells in use",
+      Logger::info("Debris image '{}': {}x{}, {:.1f}% non-transparent, {:.1f}% fully opaque, {:.1f}% of 16px cells in use, "
+          "{:.1f}% of them with hard edges ({} texel steps over {}), {}",
           imageName, width, height, 100.0 * nonzeroTexels / ((double)width * height),
-          100.0 * opaqueTexels / ((double)width * height), 100.0 * usedCount / ((double)cols * rows));
-
-    if (usedCount == 0) {
-      result = make_shared<List<RectF> const>();
-    } else {
-      // Merge horizontal runs, then runs with identical extents on consecutive rows.
-      struct Run { unsigned x0, x1, y0, y1; };
-      List<Run> open, finished;
-      for (unsigned cy = 0; cy < rows; ++cy) {
-        List<Run> current;
-        for (unsigned cx = 0; cx < cols;) {
-          if (!used[cy * cols + cx]) { ++cx; continue; }
-          unsigned start = cx;
-          while (cx < cols && used[cy * cols + cx]) ++cx;
-          current.append({start, cx, cy, cy + 1});
-        }
-        List<Run> nextOpen;
-        for (auto const& run : current) {
-          bool merged = false;
-          for (auto& o : open) {
-            if (o.x0 == run.x0 && o.x1 == run.x1 && o.y1 == cy) {
-              o.y1 = cy + 1;
-              nextOpen.append(o);
-              o.x0 = o.x1 = 0; // consumed
-              merged = true;
-              break;
-            }
-          }
-          if (!merged)
-            nextOpen.append(run);
-        }
-        for (auto const& o : open)
-          if (o.x1 != 0)
-            finished.append(o);
-        open = std::move(nextOpen);
-      }
-      for (auto const& o : open)
-        finished.append(o);
-
-      // Too many pieces costs more than it saves, so fall back to the bounding box.
-      auto rects = make_shared<List<RectF>>();
-      if (finished.size() <= 192) {
-        for (auto const& run : finished)
-          rects->append(RectF(Vec2F(run.x0 * cell, run.y0 * cell),
-              Vec2F(std::min(width, run.x1 * cell), std::min(height, run.y1 * cell))));
-      } else {
-        unsigned x0 = cols, x1 = 0, y0 = rows, y1 = 0;
-        for (auto const& run : finished) {
-          x0 = std::min(x0, run.x0); x1 = std::max(x1, run.x1);
-          y0 = std::min(y0, run.y0); y1 = std::max(y1, run.y1);
-        }
-        rects->append(RectF(Vec2F(x0 * cell, y0 * cell), Vec2F(std::min(width, x1 * cell), std::min(height, y1 * cell))));
-      }
-      result = rects;
-    }
+          100.0 * opaqueTexels / ((double)width * height), 100.0 * usedCount / ((double)cols * rows),
+          usedCount ? 100.0 * sharpCount / usedCount : 0.0, hardSteps, m_debrisSharpThreshold,
+          result.wholeSharp ? "drawn whole at full resolution" : "hard cells drawn at full resolution");
   }
 
-  if (m_debrisCells.size() > 256)
-    m_debrisCells.clear();
-  m_debrisCells.set(imageName, result);
+  if (m_debrisSplit.size() > 256)
+    m_debrisSplit.clear();
+  m_debrisSplit.set(imageName, result);
   return result;
+}
+
+EnvironmentPainter::DebrisCells EnvironmentPainter::debrisCells(String const& imageName, Vec2U textureSize) {
+  return debrisCellSplit(imageName, textureSize).all;
 }
 
 Maybe<EnvironmentPainter::ParallaxBounds> EnvironmentPainter::parallaxBounds(AssetPath const& path, Vec2U textureSize) {
@@ -817,6 +838,8 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
         TexturePtr texture;
         Vec2F size;
         DebrisCells cells;
+        DebrisCells softCells;
+        DebrisCells sharpCells;
         bool sharp;
       };
       Vec2U biggest = Vec2U();
@@ -825,11 +848,16 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
         TexturePtr texture = m_textureGroup->loadTexture(*json.stringPtr());
         if (!texture) continue;
         biggest = biggest.piecewiseMax(texture->size());
-        DebrisImage info{texture, Vec2F(texture->size()), {}, false};
-        if (m_parallaxTrim)
-          info.cells = debrisCells(*json.stringPtr(), texture->size());
-        if (smallBuffer)
-          info.sharp = debrisIsSharp(*json.stringPtr(), texture->size());
+        DebrisImage info{texture, Vec2F(texture->size()), {}, {}, {}, false};
+        if (m_parallaxTrim || smallBuffer) {
+          auto split = debrisCellSplit(*json.stringPtr(), texture->size());
+          if (m_parallaxTrim)
+            info.cells = split.all;
+          info.softCells = split.soft;
+          info.sharpCells = split.sharp;
+          // Without cells the image is drawn whole, so it goes where its hard-edged detail needs it to.
+          info.sharp = split.wholeSharp || !split.sharp->empty();
+        }
         imageInfoPtr->insert(*json.stringPtr(), std::move(info));
       }
 
@@ -858,9 +886,11 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
           if (infoIt == imageInfoPtr->end())
             continue;
           DebrisImage const& info = infoIt->second;
-          if (pass == 1 && info.sharp)
+          bool wholeSprite = !info.cells;
+          if (wholeSprite && ((pass == 1 && info.sharp) || (pass == 2 && !info.sharp)))
             continue;
-          if (pass == 2 && !info.sharp)
+          DebrisCells const& cellList = pass == 1 ? info.softCells : pass == 2 ? info.sharpCells : info.cells;
+          if (!wholeSprite && (!cellList || cellList->empty()))
             continue;
           Vec2F spriteSize = info.size * pixelRatio;
           float radius = spriteSize.magnitude() / 2;
@@ -875,7 +905,7 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
 
           float debrisAngle = fmod(Constants::deg2rad * debrisItem.second.second * sky.epochTime, Constants::pi * 2) + sky.starRotation;
 
-          if (!info.cells) {
+          if (wholeSprite) {
             m_debrisStatArea += spriteSize[0] * spriteSize[1];
             drawOrbiter(pixelRatio, screenSize, sky, {SkyOrbiterType::SpaceDebris, 1.0f, debrisAngle, debrisItem.second.first, debrisPosition});
             continue;
@@ -884,7 +914,7 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
           // Draw only the parts of the image that have something in them, and only those that can be seen.
           Mat3F renderMatrix = Mat3F::rotation(debrisAngle, screenPosition);
           Vec2F halfSize = info.size / 2;
-          for (RectF const& cell : *info.cells) {
+          for (RectF const& cell : *cellList) {
             Vec2F p0 = screenPosition + (cell.min() - halfSize) * pixelRatio;
             Vec2F p2 = screenPosition + (cell.max() - halfSize) * pixelRatio;
             Vec2F p1 = Vec2F(p2[0], p0[1]);
@@ -899,7 +929,10 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
             float maxY = std::max(std::max(p0[1], p1[1]), std::max(p2[1], p3[1]));
             if (maxX < 0 || minX > screenSize[0] || maxY < 0 || minY > screenSize[1])
               continue;
-            m_debrisStatArea += (double)(cell.width() * cell.height()) * pixelRatio * pixelRatio;
+            if (pass == 2)
+              m_debrisStatSharpArea += (double)(cell.width() * cell.height()) * pixelRatio * pixelRatio;
+            else
+              m_debrisStatArea += (double)(cell.width() * cell.height()) * pixelRatio * pixelRatio;
             m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), info.texture,
                 p0, Vec2F(cell.xMin(), cell.yMin()),
                 p1, Vec2F(cell.xMax(), cell.yMin()),
@@ -942,13 +975,15 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
 
     if (m_debugStats && ++m_debrisStatFrames >= 300) {
       double screenArea = (double)(screenSize[0] * screenSize[1]);
-      Logger::info("Debris stats (average per frame over 300 frames): {} generated, {} drawn, {:.2f} screens of sprite area, {}",
+      Logger::info("Debris stats (average per frame over 300 frames): {} generated, {} drawn, {:.2f} screens of sprite area, {:.2f} screens at full resolution, {}",
           m_debrisStatGenerated / 300, m_debrisStatDrawn / 300, m_debrisStatArea / 300 / screenArea,
+          m_debrisStatSharpArea / 300 / (double)(viewScreenSize[0] * viewScreenSize[1]),
           resolutionDiv == 8 ? "eighth resolution" : resolutionDiv == 4 ? "quarter resolution" : resolutionDiv == 2 ? "half resolution" : "full resolution");
       m_debrisStatFrames = 0;
       m_debrisStatGenerated = 0;
       m_debrisStatDrawn = 0;
       m_debrisStatArea = 0;
+      m_debrisStatSharpArea = 0;
     }
   }
 }
