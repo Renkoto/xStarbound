@@ -124,6 +124,167 @@ void appendClippedRayTriangleRect(RendererPtr const& renderer, Vec2F const& orig
   renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderPoly>(), std::move(clipped));
 }
 
+// Opaque screen rectangles merged into horizontal strips with disjoint y ranges and sorted, merged x
+// intervals. This stays small even when the opaque pixels form a tiled grid, unlike subtracting every
+// rectangle from the visible pieces one at a time.
+struct OccluderStrip {
+  int yMin, yMax;
+  List<pair<int, int>> xIntervals;
+};
+
+bool sameIntervals(List<pair<int, int>> const& a, List<pair<int, int>> const& b) {
+  if (a.size() != b.size())
+    return false;
+  for (size_t i = 0; i < a.size(); ++i)
+    if (a[i] != b[i])
+      return false;
+  return true;
+}
+
+List<OccluderStrip> buildOccluderStrips(List<RectI> const& occluders, int screenWidth, int screenHeight) {
+  List<OccluderStrip> strips;
+  if (occluders.empty() || screenWidth <= 0 || screenHeight <= 0)
+    return strips;
+
+  List<RectI> clipped;
+  List<int> yEdges;
+  for (RectI const& r : occluders) {
+    int x0 = std::max(0, std::min(screenWidth, r.xMin()));
+    int x1 = std::max(0, std::min(screenWidth, r.xMax()));
+    int y0 = std::max(0, std::min(screenHeight, r.yMin()));
+    int y1 = std::max(0, std::min(screenHeight, r.yMax()));
+    if (x1 <= x0 || y1 <= y0)
+      continue;
+    clipped.append(RectI(x0, y0, x1, y1));
+    yEdges.append(y0);
+    yEdges.append(y1);
+  }
+  if (clipped.empty())
+    return strips;
+
+  yEdges.sort();
+  List<int> uniqueY;
+  for (int y : yEdges)
+    if (uniqueY.empty() || uniqueY[uniqueY.size() - 1] != y)
+      uniqueY.append(y);
+
+  for (size_t i = 0; i + 1 < uniqueY.size(); ++i) {
+    int y0 = uniqueY[i], y1 = uniqueY[i + 1];
+    List<pair<int, int>> xs;
+    for (RectI const& r : clipped)
+      if (r.yMin() <= y0 && r.yMax() >= y1)
+        xs.append({r.xMin(), r.xMax()});
+    if (xs.empty())
+      continue;
+    xs.sort();
+    List<pair<int, int>> merged;
+    for (auto const& iv : xs) {
+      if (!merged.empty() && iv.first <= merged[merged.size() - 1].second)
+        merged[merged.size() - 1].second = std::max(merged[merged.size() - 1].second, iv.second);
+      else
+        merged.append(iv);
+    }
+    if (!strips.empty() && strips[strips.size() - 1].yMax == y0 && sameIntervals(strips[strips.size() - 1].xIntervals, merged))
+      strips[strips.size() - 1].yMax = y1;
+    else
+      strips.append(OccluderStrip{y0, y1, std::move(merged)});
+  }
+  return strips;
+}
+
+// Appends the parts of baseRect not covered by the strips to out, merging rows with the same x range.
+// Returns false and leaves out untouched if more than maxPieces rectangles would be needed.
+bool appendUnoccludedRects(RectI baseRect, List<OccluderStrip> const& strips, size_t maxPieces, List<RectI>& out) {
+  int bx0 = baseRect.xMin(), bx1 = baseRect.xMax();
+  int by0 = baseRect.yMin(), by1 = baseRect.yMax();
+  if (bx1 <= bx0 || by1 <= by0)
+    return true;
+  if (strips.empty()) {
+    if (out.size() + 1 > maxPieces)
+      return false;
+    out.append(baseRect);
+    return true;
+  }
+
+  List<RectI> finished;
+  List<RectI> open;
+  auto addRow = [&](int y0, int y1, List<pair<int, int>> const* covered) -> bool {
+    List<pair<int, int>> visible;
+    if (!covered || covered->empty()) {
+      visible.append({bx0, bx1});
+    } else {
+      int x = bx0;
+      for (auto const& iv : *covered) {
+        int c0 = std::max(iv.first, bx0), c1 = std::min(iv.second, bx1);
+        if (c1 <= c0)
+          continue;
+        if (c0 > x)
+          visible.append({x, c0});
+        x = std::max(x, c1);
+        if (x >= bx1)
+          break;
+      }
+      if (x < bx1)
+        visible.append({x, bx1});
+    }
+
+    List<RectI> stillOpen;
+    for (RectI const& r : open) {
+      bool extended = false;
+      for (auto const& v : visible)
+        if (v.first == r.xMin() && v.second == r.xMax()) {
+          extended = true;
+          break;
+        }
+      if (extended)
+        stillOpen.append(RectI(r.xMin(), r.yMin(), r.xMax(), y1));
+      else
+        finished.append(r);
+    }
+    open = std::move(stillOpen);
+    for (auto const& v : visible) {
+      bool already = false;
+      for (RectI const& r : open)
+        if (r.xMin() == v.first && r.xMax() == v.second) {
+          already = true;
+          break;
+        }
+      if (!already)
+        open.append(RectI(v.first, y0, v.second, y1));
+    }
+    return finished.size() + open.size() <= maxPieces;
+  };
+
+  int cursorY = by0;
+  for (auto const& strip : strips) {
+    if (strip.yMax <= by0 || strip.yMin >= by1)
+      continue;
+    int y0 = std::max(strip.yMin, by0), y1 = std::min(strip.yMax, by1);
+    if (y0 > cursorY) {
+      if (!addRow(cursorY, y0, nullptr))
+        return false;
+      cursorY = y0;
+    }
+    if (y1 > cursorY) {
+      if (!addRow(cursorY, y1, &strip.xIntervals))
+        return false;
+      cursorY = y1;
+    }
+    if (cursorY >= by1)
+      break;
+  }
+  if (cursorY < by1) {
+    if (!addRow(cursorY, by1, nullptr))
+      return false;
+    cursorY = by1;
+  }
+  finished.appendAll(open);
+  if (out.size() + finished.size() > maxPieces)
+    return false;
+  out.appendAll(finished);
+  return true;
+}
+
 } // namespace
 
 float const EnvironmentPainter::SunriseTime = 0.072f;
@@ -419,7 +580,7 @@ Maybe<EnvironmentPainter::ParallaxOpaque> EnvironmentPainter::parallaxOpaque(Ass
   return result;
 }
 
-void EnvironmentPainter::renderStars(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky) {
+void EnvironmentPainter::renderStars(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects) {
   if (!sky.settings)
     return;
 
@@ -468,7 +629,21 @@ void EnvironmentPainter::renderStars(float pixelRatio, Vec2F const& screenSize, 
       size_t starFrame = (size_t)(sky.epochTime + star.second.second) % sky.starFrames;
       auto const& texture = m_starTextures[star.second.first * sky.starFrames + starFrame];
       if (!texture) continue;
-      primitives.emplace_back(std::in_place_type_t<RenderQuad>(), texture, screenPos * pixelRatio - Vec2F(texture->size()) / 2, 1.0, color, 0.0f);
+      Vec2F drawPos = screenPos * pixelRatio - Vec2F(texture->size()) / 2;
+      if (visibleScreenRects) {
+        RectF starRect = RectF::withSize(drawPos, Vec2F(texture->size()));
+        bool visible = false;
+        for (RectI const& r : *visibleScreenRects) {
+          if (starRect.xMax() > (float)r.xMin() && starRect.xMin() < (float)r.xMax()
+              && starRect.yMax() > (float)r.yMin() && starRect.yMin() < (float)r.yMax()) {
+            visible = true;
+            break;
+          }
+        }
+        if (!visible)
+          continue;
+      }
+      primitives.emplace_back(std::in_place_type_t<RenderQuad>(), texture, drawPos, 1.0, color, 0.0f);
     }
   }
 
@@ -1009,54 +1184,41 @@ void EnvironmentPainter::planParallaxLayers(
 
   // Clip every quad against the opaque screen areas of the layers above it, so hidden pixels are
   // not shaded or blended at all. Then draw the layers in the original (back to front) order.
-  constexpr size_t MaxPieces = 32;
+  constexpr size_t MaxPieces = 64;
   auto& occluders = m_parallaxOccluders;
+  int screenW = (int)screenSize[0], screenH = (int)screenSize[1];
   for (size_t li = pending.size(); li-- > 0;) {
     auto& layer = pending[li];
+    List<OccluderStrip> strips;
+    bool stripsBuilt = false;
     for (auto const& quad : layer.quads) {
       RectF const& screen = quad.screen;
       int qx0 = std::max(0, (int)std::ceil(screen.xMin() - 0.5f));
-      int qx1 = std::min((int)screenSize[0], (int)std::ceil(screen.xMax() - 0.5f));
+      int qx1 = std::min(screenW, (int)std::ceil(screen.xMax() - 0.5f));
       int qy0 = std::max(0, (int)std::ceil(screen.yMin() - 0.5f));
-      int qy1 = std::min((int)screenSize[1], (int)std::ceil(screen.yMax() - 0.5f));
+      int qy1 = std::min(screenH, (int)std::ceil(screen.yMax() - 0.5f));
       if (qx1 <= qx0 || qy1 <= qy0)
         continue;
 
-      List<RectI> pieces;
-      pieces.append(RectI(qx0, qy0, qx1, qy1));
       bool overlapped = false;
-      bool tooManyPieces = false;
       for (auto const& occ : occluders) {
         if (occ.xMax() <= qx0 || occ.xMin() >= qx1 || occ.yMax() <= qy0 || occ.yMin() >= qy1)
           continue;
-        List<RectI> next;
-        for (auto const& r : pieces) {
-          if (occ.xMax() <= r.xMin() || occ.xMin() >= r.xMax() || occ.yMax() <= r.yMin() || occ.yMin() >= r.yMax()) {
-            next.append(r);
-            continue;
-          }
-          overlapped = true;
-          if (occ.xMin() > r.xMin())
-            next.append(RectI(r.xMin(), r.yMin(), occ.xMin(), r.yMax()));
-          if (occ.xMax() < r.xMax())
-            next.append(RectI(occ.xMax(), r.yMin(), r.xMax(), r.yMax()));
-          int bx0 = std::max(r.xMin(), occ.xMin());
-          int bx1 = std::min(r.xMax(), occ.xMax());
-          if (bx1 > bx0) {
-            if (occ.yMin() > r.yMin())
-              next.append(RectI(bx0, r.yMin(), bx1, occ.yMin()));
-            if (occ.yMax() < r.yMax())
-              next.append(RectI(bx0, occ.yMax(), bx1, r.yMax()));
-          }
-        }
-        pieces = std::move(next);
-        if (pieces.size() > MaxPieces) {
-          tooManyPieces = true;
-          break;
-        }
+        overlapped = true;
+        break;
+      }
+      if (!overlapped) {
+        layer.visible.append(quad);
+        continue;
       }
 
-      if (!overlapped || tooManyPieces) {
+      if (!stripsBuilt) {
+        strips = buildOccluderStrips(occluders, screenW, screenH);
+        stripsBuilt = true;
+      }
+      List<RectI> pieces;
+      if (!appendUnoccludedRects(RectI(qx0, qy0, qx1, qy1), strips, MaxPieces, pieces)) {
+        // Too fragmented to split cheaply; drawing the whole quad is always safe.
         layer.visible.append(quad);
         continue;
       }
@@ -1084,6 +1246,34 @@ void EnvironmentPainter::planParallaxLayers(
   }
 
   m_parallaxPlanLayers = parallaxFrameLayers;
+}
+
+List<RectI> EnvironmentPainter::visibleRectsOutsideOpaqueParallax(List<RectI> const& visibleRects, int screenWidth, int screenHeight, size_t maxPieces, bool& ok) const {
+  List<RectI> result;
+  ok = true;
+  if (m_parallaxOccluders.empty()) {
+    result = visibleRects;
+    return result;
+  }
+  List<OccluderStrip> strips = buildOccluderStrips(m_parallaxOccluders, screenWidth, screenHeight);
+  if (strips.empty()) {
+    result = visibleRects;
+    return result;
+  }
+  for (RectI const& r : visibleRects) {
+    int x0 = std::max(0, std::min(screenWidth, r.xMin()));
+    int x1 = std::max(0, std::min(screenWidth, r.xMax()));
+    int y0 = std::max(0, std::min(screenHeight, r.yMin()));
+    int y1 = std::max(0, std::min(screenHeight, r.yMax()));
+    if (x1 <= x0 || y1 <= y0)
+      continue;
+    if (!appendUnoccludedRects(RectI(x0, y0, x1, y1), strips, maxPieces, result)) {
+      ok = false;
+      result.clear();
+      return result;
+    }
+  }
+  return result;
 }
 
 void EnvironmentPainter::renderParallaxLayers(

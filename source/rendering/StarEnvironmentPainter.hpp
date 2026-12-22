@@ -20,7 +20,7 @@ public:
 
   void update(float dt);
 
-  void renderStars(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky);
+  void renderStars(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects = nullptr);
   void renderDebrisFields(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky);
   void renderBackOrbiters(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects = nullptr);
   void renderPlanetHorizon(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky);
@@ -35,6 +35,9 @@ public:
   void clearParallaxPlan();
   // Screen rects (x/y min inclusive, max exclusive) that the planned parallax layers cover with fully opaque pixels.
   List<RectI> const& parallaxOpaqueRects() const { return m_parallaxOccluders; }
+  // Parts of the given visible rects not covered by parallaxOpaqueRects(). Sets ok to false and returns an
+  // empty list when more than maxPieces rectangles would be needed to keep it exact.
+  List<RectI> visibleRectsOutsideOpaqueParallax(List<RectI> const& visibleRects, int screenWidth, int screenHeight, size_t maxPieces, bool& ok) const;
   void renderParallaxLayers(Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky, bool gpuTimers = false,
       List<RectI> const* visibleScreenRects = nullptr);
 

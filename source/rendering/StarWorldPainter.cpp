@@ -383,39 +383,15 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
     else
       pieces.append(RectI(0, 0, (int)camScreen[0], (int)camScreen[1]));
 
-    constexpr size_t MaxSkyPieces = 64;
+    constexpr size_t MaxSkyPieces = 128;
     bool ok = true;
-    for (RectI const& occ : m_environmentPainter->parallaxOpaqueRects()) {
-      List<RectI> next;
-      for (RectI const& r : pieces) {
-        if (occ.xMax() <= r.xMin() || occ.xMin() >= r.xMax() || occ.yMax() <= r.yMin() || occ.yMin() >= r.yMax()) {
-          next.append(r);
-          continue;
-        }
-        if (occ.xMin() > r.xMin())
-          next.append(RectI(r.xMin(), r.yMin(), occ.xMin(), r.yMax()));
-        if (occ.xMax() < r.xMax())
-          next.append(RectI(occ.xMax(), r.yMin(), r.xMax(), r.yMax()));
-        int bx0 = std::max(r.xMin(), occ.xMin());
-        int bx1 = std::min(r.xMax(), occ.xMax());
-        if (bx1 > bx0) {
-          if (occ.yMin() > r.yMin())
-            next.append(RectI(bx0, r.yMin(), bx1, occ.yMin()));
-          if (occ.yMax() < r.yMax())
-            next.append(RectI(bx0, occ.yMax(), bx1, r.yMax()));
-        }
-      }
-      pieces = std::move(next);
-      if (pieces.size() > MaxSkyPieces) {
-        ok = false;
-        break;
-      }
-    }
+    List<RectI> visible = m_environmentPainter->visibleRectsOutsideOpaqueParallax(
+        pieces, (int)camScreen[0], (int)camScreen[1], MaxSkyPieces, ok);
     if (ok) {
-      if (pieces.empty()) {
+      if (visible.empty()) {
         skyHidden = true;
       } else {
-        skyVisible = std::move(pieces);
+        skyVisible = std::move(visible);
         skyRectsActive = true;
       }
     }
@@ -427,7 +403,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   if (!fullTileCover && !skyHidden) {
     if (el.stars) {
       gpuMark("stars");
-      m_environmentPainter->renderStars(starAndDebrisRatio, screenSizeF, renderData.skyRenderData);
+      m_environmentPainter->renderStars(starAndDebrisRatio, screenSizeF, renderData.skyRenderData, skyRects);
     }
     if (el.debrisFields) {
       gpuMark("debris");
