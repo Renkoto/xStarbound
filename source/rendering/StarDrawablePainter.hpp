@@ -22,11 +22,26 @@ shared_ptr<List<RectF> const> imageCellRects(Image const& image, unsigned cell, 
 // grid of cells. Returns an empty list when the image draws nothing.
 shared_ptr<List<RectF> const> drawableImageCells(AssetPath const& path, Vec2U textureSize);
 
+// Whether an image is made of soft gradients (such as fog, dust or glows) rather than hard pixel-art
+// edges, so it can be drawn at a lower resolution without visible change while it is large on screen.
+struct ImageSoftness {
+  bool valid = false;
+  bool soft = false;
+  Vec2F size;
+  size_t nonzeroTexels = 0;
+  size_t hardSteps = 0;
+};
+
 class DrawablePainter {
 public:
   DrawablePainter(RendererPtr renderer, AssetTextureGroupPtr textureGroup);
 
-  void drawDrawable(Drawable const& drawable);
+  // screenScale multiplies every emitted screen coordinate, to draw into a smaller frame buffer that is
+  // later stretched over the whole screen.
+  void drawDrawable(Drawable const& drawable, float screenScale = 1.0f);
+
+  ImageSoftness imageSoftness(AssetPath const& path);
+  void setSoftImageCriteria(int sharpThreshold, float maxHardPercent);
 
   void cleanup(int64_t textureTimeout);
 
@@ -36,6 +51,9 @@ private:
   RendererPtr m_renderer;
   AssetTextureGroupPtr m_textureGroup;
   HashMap<AssetPath, shared_ptr<List<RectF> const>> m_visibleCells;
+  HashMap<AssetPath, ImageSoftness> m_imageSoftness;
+  int m_softSharpThreshold = 64;
+  float m_softMaxHardPercent = 3.0f;
   TrackerListenerPtr m_reloadTracker;
 };
 

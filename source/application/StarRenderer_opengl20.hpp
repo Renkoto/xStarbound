@@ -45,6 +45,8 @@ public:
   void setScissorRect(Maybe<RectI> const& scissorRect) override;
 
   bool switchEffectConfig(String const& name) override;
+  bool copyEffectState(String const& from, String const& to) override;
+  bool clearFrameBuffer(String const& id) override;
 
   TexturePtr createTexture(Image const& texture, TextureAddressing addressing, TextureFiltering filtering) override;
   void setSizeLimitEnabled(bool enabled) override;

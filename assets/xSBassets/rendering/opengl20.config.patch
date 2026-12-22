@@ -24,6 +24,24 @@
       "textureAddressing" : "clamp",
       "textureFiltering" : "linear"
     },
+    "particlesHalf" : {
+      "sizeMode" : "screen",
+      "sizeDiv" : 2,
+      "format" : "RGBA8",
+      "clear" : false,
+      "clearColor" : [0.0, 0.0, 0.0, 0.0],
+      "textureAddressing" : "clamp",
+      "textureFiltering" : "linear"
+    },
+    "particlesQuarter" : {
+      "sizeMode" : "screen",
+      "sizeDiv" : 4,
+      "format" : "RGBA8",
+      "clear" : false,
+      "clearColor" : [0.0, 0.0, 0.0, 0.0],
+      "textureAddressing" : "clamp",
+      "textureFiltering" : "linear"
+    },
     "world" : {
       "format" : "RGBA16F",
       "double" : true,

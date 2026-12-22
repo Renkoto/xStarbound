@@ -1147,6 +1147,62 @@ bool OpenGl20Renderer::switchEffectConfig(String const& name) {
   return true;
 }
 
+bool OpenGl20Renderer::copyEffectState(String const& fromName, String const& toName) {
+  Effect* from = m_effects.ptr(fromName);
+  Effect* to = m_effects.ptr(toName);
+  if (!from || !to)
+    return false;
+
+  flushImmediatePrimitives();
+  GLuint prevProgram = m_program;
+  if (prevProgram != to->program)
+    glUseProgram(to->program);
+
+  for (auto& p : to->parameters) {
+    auto src = from->parameters.ptr(p.first);
+    if (!src || !src->parameterValue || src->parameterType != p.second.parameterType)
+      continue;
+    uploadUniformValue(p.second.parameterUniform, *src->parameterValue);
+    p.second.parameterValue = src->parameterValue;
+  }
+  for (auto& t : to->textures) {
+    auto src = from->textures.ptr(t.first);
+    if (!src || !src->textureValue)
+      continue;
+    t.second.textureValue = src->textureValue;
+    if (t.second.textureSizeUniform != -1)
+      glUniform2f(t.second.textureSizeUniform, src->textureValue->textureSize[0], src->textureValue->textureSize[1]);
+  }
+
+  if (prevProgram != to->program)
+    glUseProgram(prevProgram);
+  return true;
+}
+
+bool OpenGl20Renderer::clearFrameBuffer(String const& id) {
+  auto ptr = m_frameBuffers.ptr(id);
+  if (!ptr || !*ptr)
+    return false;
+  RefPtr<GlFrameBuffer> frameBuffer = *ptr;
+  flushImmediatePrimitives();
+  bool scissor = (bool)m_scissorRect;
+  if (scissor)
+    glDisable(GL_SCISSOR_TEST);
+  GLint prevDraw = 0;
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDraw);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, frameBuffer->drawId());
+  if (frameBuffer->clearColor)
+    glClearColor((*frameBuffer->clearColor)[0], (*frameBuffer->clearColor)[1], (*frameBuffer->clearColor)[2], (*frameBuffer->clearColor)[3]);
+  glClear(GL_COLOR_BUFFER_BIT);
+  if (frameBuffer->clearColor)
+    glClearColor(0.0, 0.0, 0.0, 1.0);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevDraw);
+  if (scissor)
+    glEnable(GL_SCISSOR_TEST);
+  frameBuffer->needsClear = false;
+  return true;
+}
+
 void OpenGl20Renderer::setScissorRect(Maybe<RectI> const& scissorRect) {
   if (scissorRect == m_scissorRect)
     return;

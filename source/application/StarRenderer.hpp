@@ -197,6 +197,13 @@ public:
 
   virtual bool switchEffectConfig(String const& name) = 0;
 
+  // Copies the effect parameters and textures currently set on one effect into another effect with
+  // the same parameter and texture names. Does not change the current effect.
+  virtual bool copyEffectState(String const& from, String const& to) { _unused(from); _unused(to); return false; }
+
+  // Clears a frame buffer's colour attachment to its configured clear colour.
+  virtual bool clearFrameBuffer(String const& id) { _unused(id); return false; }
+
   // Any further rendering will be scissored based on this rect, specified in
   // pixels
   virtual void setScissorRect(Maybe<RectI> const& scissorRect) = 0;

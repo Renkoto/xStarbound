@@ -1,4 +1,5 @@
 #include "StarDrawablePainter.hpp"
+#include <algorithm>
 #include "StarAssets.hpp"
 #include "StarImage.hpp"
 #include "StarRoot.hpp"
@@ -146,22 +147,86 @@ shared_ptr<List<RectF> const> DrawablePainter::visibleCells(AssetPath const& pat
   return cells;
 }
 
-void DrawablePainter::drawDrawable(Drawable const& drawable) {
+void DrawablePainter::setSoftImageCriteria(int sharpThreshold, float maxHardPercent) {
+  sharpThreshold = std::max(1, std::min(255, sharpThreshold));
+  if (sharpThreshold != m_softSharpThreshold || maxHardPercent != m_softMaxHardPercent) {
+    m_softSharpThreshold = sharpThreshold;
+    m_softMaxHardPercent = maxHardPercent;
+    m_imageSoftness.clear();
+  }
+}
+
+ImageSoftness DrawablePainter::imageSoftness(AssetPath const& path) {
+  if (auto found = m_imageSoftness.ptr(path))
+    return *found;
+
+  ImageSoftness info;
+  auto image = Root::singleton().assets()->tryImage(path);
+  if (image && (image->pixelFormat() == PixelFormat::RGBA32 || image->pixelFormat() == PixelFormat::BGRA32)) {
+    info.valid = true;
+    unsigned width = image->width(), height = image->height();
+    info.size = Vec2F((float)width, (float)height);
+    uint8_t const* data = image->data();
+    auto premul = [&](unsigned x, unsigned y, int out[4]) {
+      uint8_t const* px = data + ((size_t)y * width + x) * 4;
+      out[0] = px[0] * px[3] / 255;
+      out[1] = px[1] * px[3] / 255;
+      out[2] = px[2] * px[3] / 255;
+      out[3] = px[3];
+    };
+    size_t nonzero = 0, hardSteps = 0;
+    for (unsigned y = 0; y < height; ++y) {
+      uint8_t const* row = data + (size_t)y * width * 4;
+      for (unsigned x = 0; x < width; ++x) {
+        int a[4];
+        premul(x, y, a);
+        for (int dir = 0; dir < 2; ++dir) {
+          unsigned nx = x + (dir == 0 ? 1 : 0), ny = y + (dir == 1 ? 1 : 0);
+          if (nx >= width || ny >= height)
+            continue;
+          int b[4];
+          premul(nx, ny, b);
+          int diff = 0;
+          for (int c = 0; c < 4; ++c)
+            diff = std::max(diff, std::abs(a[c] - b[c]));
+          if (diff > m_softSharpThreshold)
+            ++hardSteps;
+        }
+        if (row[x * 4 + 3] == 0)
+          continue;
+        ++nonzero;
+      }
+    }
+    info.nonzeroTexels = nonzero;
+    info.hardSteps = hardSteps;
+    // Large images with almost no hard texel steps are soft gradients (fog, dust, glows).
+    info.soft = width >= 64 && height >= 64 && nonzero > 0
+        && (double)hardSteps * 100.0 <= (double)nonzero * (double)m_softMaxHardPercent;
+  }
+
+  if (m_imageSoftness.size() > 512)
+    m_imageSoftness.clear();
+  m_imageSoftness.set(path, info);
+  return info;
+}
+
+void DrawablePainter::drawDrawable(Drawable const& drawable, float screenScale) {
   Vec4B color = drawable.color.toRgba();
   auto& primitives = m_renderer->immediatePrimitives();
+  bool const scaleCoords = screenScale != 1.0f;
 
   if (auto linePart = drawable.part.ptr<Drawable::LinePart>()) {
     auto line = linePart->line;
     line.translate(drawable.position);
     Vec2F left = Vec2F(vnorm(line.diff())).rot90() * linePart->width / 2.0f;
+    Vec2F a = line.min() + left, b = line.min() - left, c = line.max() - left, d = line.max() + left;
+    if (scaleCoords) {
+      a *= screenScale; b *= screenScale; c *= screenScale; d *= screenScale;
+    }
 
     float fullbright = drawable.fullbright ? 0.0f : 1.0f;
     auto& primitive = primitives.emplace_back(std::in_place_type_t<RenderQuad>(),
-        line.min() + left,
-        line.min() - left,
-        line.max() - left,
-        line.max() + left,
-        color, fullbright);
+        a, b, c, d, color, fullbright);
     if (auto* endColor = linePart->endColor.ptr()) {
       RenderQuad& quad = primitive.get<RenderQuad>();
       quad.c.color = quad.d.color = endColor->toRgba();
@@ -169,8 +234,14 @@ void DrawablePainter::drawDrawable(Drawable const& drawable) {
   } else if (auto polyPart = drawable.part.ptr<Drawable::PolyPart>()) {
     PolyF poly = polyPart->poly;
     poly.translate(drawable.position);
-
-    primitives.emplace_back(std::in_place_type_t<RenderPoly>(), poly.vertexes(), color, 0.0f);
+    if (scaleCoords) {
+      List<Vec2F> vertexes = poly.vertexes();
+      for (auto& v : vertexes)
+        v *= screenScale;
+      primitives.emplace_back(std::in_place_type_t<RenderPoly>(), vertexes, color, 0.0f);
+    } else {
+      primitives.emplace_back(std::in_place_type_t<RenderPoly>(), poly.vertexes(), color, 0.0f);
+    }
 
   } else if (auto imagePart = drawable.part.ptr<Drawable::ImagePart>()) {
     TexturePtr texture = m_textureGroup->loadTexture(imagePart->image);
@@ -185,6 +256,12 @@ void DrawablePainter::drawDrawable(Drawable const& drawable) {
       Vec2F lowerRight = transformation.transformVec2(Vec2F(texRect.xMax(), texRect.yMin()));
       Vec2F upperRight = transformation.transformVec2(Vec2F(texRect.xMax(), texRect.yMax()));
       Vec2F upperLeft = transformation.transformVec2(Vec2F(texRect.xMin(), texRect.yMax()));
+      if (scaleCoords) {
+        lowerLeft *= screenScale;
+        lowerRight *= screenScale;
+        upperRight *= screenScale;
+        upperLeft *= screenScale;
+      }
 
       primitives.emplace_back(std::in_place_type_t<RenderQuad>(), texture,
           lowerLeft, Vec2F{texRect.xMin(), texRect.yMin()},
@@ -206,8 +283,10 @@ void DrawablePainter::drawDrawable(Drawable const& drawable) {
 
 void DrawablePainter::cleanup(int64_t textureTimeout) {
   m_textureGroup->cleanup(textureTimeout);
-  if (m_reloadTracker->pullTriggered())
+  if (m_reloadTracker->pullTriggered()) {
     m_visibleCells.clear();
+    m_imageSoftness.clear();
+  }
 }
 
 }

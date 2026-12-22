@@ -68,7 +68,7 @@ private:
 
   void drawEntityLayer(List<Drawable> drawables, EntityHighlightEffect highlightEffect = EntityHighlightEffect());
 
-  void drawDrawable(Drawable drawable, Directives const& renderDirectives = Directives());
+  void drawDrawable(Drawable drawable, Directives const& renderDirectives = Directives(), float screenScale = 1.0f);
   void drawDrawableSet(List<Drawable>& drawable, Directives const& renderDirectives = Directives());
 
   WorldCamera m_camera;
@@ -118,6 +118,24 @@ private:
   bool m_hasLastStaticParamsHash = false;
 
   float m_preloadTextureChance;
+
+  // Soft particle pass: large soft images (fog, dust, glows) are drawn into a small frame buffer and
+  // blended over the world in one pass, which cuts their fill cost. Set softParticles to false to disable.
+  bool m_softParticlesAllowed = false;
+  int m_softParticleDiv = 2;
+  float m_softParticleMinScreens = 0.5f;
+  float m_softParticleMinPixels = 24.0f;
+  bool m_currentFullbright = false;
+  bool m_gpuDebugStats = false;
+  size_t m_particleStatFrames = 0;
+  size_t m_particleStatCount[3] = {0, 0, 0};
+  size_t m_particleStatTextured[3] = {0, 0, 0};
+  double m_particleStatArea[3] = {0.0, 0.0, 0.0};
+  double m_particleStatSoftArea[3] = {0.0, 0.0, 0.0};
+  size_t m_particleStatSoftRuns = 0;
+  size_t m_particleStatSkippedRuns = 0;
+  double m_particleStatBufferedArea = 0.0;
+  HashMap<AssetPath, bool> m_loggedParticleImages;
 };
 
 } // namespace Star

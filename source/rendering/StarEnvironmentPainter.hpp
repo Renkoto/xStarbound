@@ -151,6 +151,16 @@ private:
   double m_debrisStatArea = 0;
   double m_debrisStatSharpArea = 0;
 
+  size_t m_rayStatFrames = 0;
+  size_t m_rayStatRays = 0;
+  size_t m_rayStatPolygons = 0;
+  size_t m_rayStatRects = 0;
+  size_t m_rayStatFallback = 0;
+  double m_rayStatArea = 0;
+  size_t m_rayFrameRays = 0;
+  size_t m_rayFramePolygons = 0;
+  double m_rayFrameArea = 0;
+
   size_t m_parallaxStatFrames = 0;
   double m_parallaxStatArea = 0;
   size_t m_parallaxStatQuads = 0;

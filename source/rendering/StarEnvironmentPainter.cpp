@@ -1,5 +1,6 @@
 #include "StarEnvironmentPainter.hpp"
 #include <algorithm>
+#include <cmath>
 #include "StarDrawablePainter.hpp"
 #include "StarJsonExtra.hpp"
 #include "StarLexicalCast.hpp"
@@ -21,7 +22,7 @@ struct RayClipVertex {
 
 // Clips a ray triangle to the screen rectangle, interpolating alpha across clipped edges.
 // The on-screen picture is the same as drawing the uncropped triangle.
-void appendClippedRayTriangle(RendererPtr const& renderer, Vec2F const& screenSize, Vec3B const& color,
+double appendClippedRayTriangle(RendererPtr const& renderer, Vec2F const& screenSize, Vec3B const& color,
     Vec2F const& p0, int a0, Vec2F const& p1, int a1, Vec2F const& p2, int a2) {
   RayClipVertex poly[12];
   RayClipVertex next[12];
@@ -60,7 +61,7 @@ void appendClippedRayTriangle(RendererPtr const& renderer, Vec2F const& screenSi
       poly[i] = next[i];
   }
   if (count < 3)
-    return;
+    return -1.0;
 
   RenderPoly clipped;
   clipped.vertexes.reserve(count);
@@ -70,11 +71,18 @@ void appendClippedRayTriangle(RendererPtr const& renderer, Vec2F const& screenSi
     clipped.vertexes.append(RenderVertex{poly[i].position, Vec2F(), Vec4B(color, alpha), 0.0f});
   }
   renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderPoly>(), std::move(clipped));
+  double area2 = 0.0;
+  for (int i = 0; i < count; ++i) {
+    Vec2F const& a = poly[i].position;
+    Vec2F const& b = poly[(i + 1) % count].position;
+    area2 += (double)a[0] * (double)b[1] - (double)b[0] * (double)a[1];
+  }
+  return std::abs(area2) * 0.5;
 }
 
 // Same as appendClippedRayTriangle, but clips against an arbitrary screen rectangle (origin, size)
 // and translates the result back by origin. Used to restrict sun rays to the areas tiles leave visible.
-void appendClippedRayTriangleRect(RendererPtr const& renderer, Vec2F const& origin, Vec2F const& size, Vec3B const& color,
+double appendClippedRayTriangleRect(RendererPtr const& renderer, Vec2F const& origin, Vec2F const& size, Vec3B const& color,
     Vec2F const& p0, int a0, Vec2F const& p1, int a1, Vec2F const& p2, int a2) {
   RayClipVertex poly[12];
   RayClipVertex next[12];
@@ -113,7 +121,7 @@ void appendClippedRayTriangleRect(RendererPtr const& renderer, Vec2F const& orig
       poly[i] = next[i];
   }
   if (count < 3)
-    return;
+    return -1.0;
 
   RenderPoly clipped;
   clipped.vertexes.reserve(count);
@@ -123,6 +131,13 @@ void appendClippedRayTriangleRect(RendererPtr const& renderer, Vec2F const& orig
     clipped.vertexes.append(RenderVertex{poly[i].position + origin, Vec2F(), Vec4B(color, alpha), 0.0f});
   }
   renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderPoly>(), std::move(clipped));
+  double area2 = 0.0;
+  for (int i = 0; i < count; ++i) {
+    Vec2F const& a = poly[i].position;
+    Vec2F const& b = poly[(i + 1) % count].position;
+    area2 += (double)a[0] * (double)b[1] - (double)b[0] * (double)a[1];
+  }
+  return std::abs(area2) * 0.5;
 }
 
 // Opaque screen rectangles merged into horizontal strips with disjoint y ranges and sorted, merged x
@@ -1516,6 +1531,41 @@ void EnvironmentPainter::drawRays(float pixelRatio, SkyRenderData const& sky, Ve
   if (alpha <= 0.0f)
     return;
 
+  m_rayFrameRays = 0;
+  m_rayFramePolygons = 0;
+  m_rayFrameArea = 0.0;
+
+  // Splitting every ray into many tiny pieces for a highly fragmented but almost fully visible area costs
+  // more in geometry than it saves in hidden pixels; in that case draw the rays over the whole screen.
+  List<RectI> const* rayRects = visibleScreenRects;
+  if (visibleScreenRects && !visibleScreenRects->empty()) {
+    double visibleArea = 0.0;
+    for (RectI const& r : *visibleScreenRects) {
+      int x0 = std::max(0, std::min((int)screenSize[0], r.xMin()));
+      int x1 = std::max(0, std::min((int)screenSize[0], r.xMax()));
+      int y0 = std::max(0, std::min((int)screenSize[1], r.yMin()));
+      int y1 = std::max(0, std::min((int)screenSize[1], r.yMax()));
+      if (x1 > x0 && y1 > y0)
+        visibleArea += (double)(x1 - x0) * (double)(y1 - y0);
+    }
+    double screenArea = (double)screenSize[0] * (double)screenSize[1];
+    if (m_debugStats)
+      m_rayStatRects += visibleScreenRects->size();
+    if (visibleScreenRects->size() > 64 && visibleArea > screenArea * 0.85) {
+      rayRects = nullptr;
+      if (m_debugStats)
+        ++m_rayStatFallback;
+    }
+  }
+
+  // Rays are untextured triangles with only a vertex colour, so use a lighter shader than world.frag
+  // (same output, less per-pixel work and fewer interpolants). Falls back to the current shader.
+  bool rayEffect = false;
+  String previousEffect = m_renderer->currentEffectName();
+  if (previousEffect == "world" && m_renderer->copyEffectState("world", "world_rays")
+      && m_renderer->switchEffectConfig("world_rays"))
+    rayEffect = true;
+
   // All magic constants are either 2PI or arbritrary to allow the Perlin to act
   // as a PRNG
   float sectorWidth = 2 * Constants::pi / RayCount; // Radians
@@ -1532,9 +1582,28 @@ void EnvironmentPainter::drawRays(float pixelRatio, SkyRenderData const& sky, Ve
         color,
         alpha,
         screenSize,
-        visibleScreenRects);
+        rayRects);
 
   m_renderer->flush();
+  if (rayEffect)
+    m_renderer->switchEffectConfig(previousEffect);
+
+  if (m_debugStats) {
+    m_rayStatRays += m_rayFrameRays;
+    m_rayStatPolygons += m_rayFramePolygons;
+    m_rayStatArea += m_rayFrameArea;
+    if (++m_rayStatFrames >= 300) {
+      double screenArea = (double)screenSize[0] * (double)screenSize[1];
+      Logger::info("Ray stats (average per frame over 300 frames): {:.1f} rays, {:.1f} triangles, {:.2f} screens of ray area, {:.1f} visible rects, {} full-screen fallbacks",
+          m_rayStatRays / 300.0, m_rayStatPolygons / 300.0, m_rayStatArea / 300.0 / screenArea, m_rayStatRects / 300.0, m_rayStatFallback);
+      m_rayStatFrames = 0;
+      m_rayStatRays = 0;
+      m_rayStatPolygons = 0;
+      m_rayStatRects = 0;
+      m_rayStatFallback = 0;
+      m_rayStatArea = 0.0;
+    }
+  }
 }
 
 void EnvironmentPainter::drawRay(float pixelRatio,
@@ -1565,6 +1634,7 @@ void EnvironmentPainter::drawRay(float pixelRatio,
   // A quad that blends nothing is invisible; do not send it to the GPU.
   if (sideAlphaA[3] == 0 && sideAlphaB[3] == 0)
     return;
+  ++m_rayFrameRays;
 
   Vec2F farDirectionA(std::cos(angle + width), std::sin(angle + width));
   Vec2F nearDirectionA = farDirectionA * (SunRadius * pixelRatio);
@@ -1577,9 +1647,15 @@ void EnvironmentPainter::drawRay(float pixelRatio,
 
   // Same two triangles as the old quad, cropped to the screen (and, when tiles cover part of it, to the
   // screen areas the tiles leave visible, so hidden pixels are not shaded).
+  auto addPolygon = [&](double area) {
+    if (area >= 0.0 && m_debugStats) {
+      ++m_rayFramePolygons;
+      m_rayFrameArea += area;
+    }
+  };
   auto emitRayTriangle = [&](Vec2F const& a, int aa, Vec2F const& b, int ab, Vec2F const& c, int ac) {
     if (!visibleScreenRects || visibleScreenRects->empty()) {
-      appendClippedRayTriangle(m_renderer, screenSize, RayColor, a, aa, b, ab, c, ac);
+      addPolygon(appendClippedRayTriangle(m_renderer, screenSize, RayColor, a, aa, b, ab, c, ac));
       return;
     }
     for (RectI const& r : *visibleScreenRects) {
@@ -1587,7 +1663,7 @@ void EnvironmentPainter::drawRay(float pixelRatio,
         continue;
       Vec2F origin((float)r.xMin(), (float)r.yMin());
       Vec2F size((float)(r.xMax() - r.xMin()), (float)(r.yMax() - r.yMin()));
-      appendClippedRayTriangleRect(m_renderer, origin, size, RayColor, a - origin, aa, b - origin, ab, c - origin, ac);
+      addPolygon(appendClippedRayTriangleRect(m_renderer, origin, size, RayColor, a - origin, aa, b - origin, ab, c - origin, ac));
     }
   };
   emitRayTriangle(farA, 0, nearA, sideAlphaA[3], nearB, sideAlphaB[3]);

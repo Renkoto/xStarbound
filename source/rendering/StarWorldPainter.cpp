@@ -174,7 +174,18 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   // "gpuTimersParallax" additionally times every parallax layer separately.
   bool gpuTimers = configuration->get("gpuTimers").optBool().value(false);
   m_renderer->setGpuTimersEnabled(gpuTimers);
+  m_gpuDebugStats = gpuTimers;
   auto gpuMark = [&](char const* name) { if (gpuTimers) m_renderer->gpuTimerMark(name); };
+
+  // Large soft particle images (weather dust, fog, glows) cover the screen many times and cost a lot of
+  // fill rate. Draw them into a smaller buffer and blend it over the world in one pass.
+  m_softParticlesAllowed = configuration->get("softParticles").optBool().value(true) && !fancyLighting;
+  m_softParticleDiv = configuration->get("softParticlesDiv").optInt().value(2) == 4 ? 4 : 2;
+  m_softParticleMinScreens = configuration->get("softParticlesMinScreens").optFloat().value(0.5f);
+  m_softParticleMinPixels = configuration->get("softParticlesMinPixels").optFloat().value(24.0f);
+  if (m_drawablePainter)
+    m_drawablePainter->setSoftImageCriteria(configuration->get("softParticlesSharpThreshold").optInt().value(64),
+        configuration->get("softParticlesMaxHardPercent").optFloat().value(3.0f));
 
   // Only xShade needs the 16-bit float world buffer. Classic lighting looks the same on an 8-bit one,
   // and that halves the bandwidth spent on blending the many full-screen background layers.
@@ -182,6 +193,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   m_renderer->setFrameBufferHdr("world", configuration->get("hdrWorldBuffer").optBool().value(fancyLighting));
 
   bool isFullbright = renderData.isFullbright || m_fullbrightOverride;
+  m_currentFullbright = isFullbright;
 
   // Sync built-in world-space uniforms and world data textures for all shaders
   RectF worldScreen = m_camera.worldScreenRect();
@@ -551,7 +563,9 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   gpuMark("foreground");
   m_renderer->setGlobalEffectParameter("renderLayer", 6);
   renderEntitiesUntil(RenderLayerMiddleParticle);
+  gpuMark("fgParticles");
   if (el.particles) renderParticles(renderData, Particle::Layer::Middle, m_overlayRenderDirectives.particles);
+  gpuMark("fgEntities");
   renderEntitiesUntil(RenderLayerForegroundTile);
   gpuMark("fgTiles");
   m_renderer->setGlobalEffectParameter("tileRenderLayer", 2);
@@ -604,6 +618,84 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
   if (!renderData.particles)
     return;
 
+  Vec2F const screenSizeF = Vec2F(m_camera.screenSize());
+  double const screenArea = (double)screenSizeF[0] * (double)screenSizeF[1];
+  int const layerIndex = std::min(2, std::max(0, (int)layer));
+  bool const debug = m_gpuDebugStats;
+  size_t frameCount = 0, frameTextured = 0;
+  double frameArea = 0.0, frameSoftArea = 0.0;
+
+  // A soft particle pass needs the world effect, whose state (light map, colour adjustments) is copied
+  // into the reduced-resolution variant just before drawing.
+  bool const canBuffer = m_softParticlesAllowed && m_softParticleDiv > 1;
+  String softEffect = m_softParticleDiv == 4 ? "world_particles_quarter" : "world_particles_half";
+  String compositeEffect = m_softParticleDiv == 4 ? "particles_quarter_composite" : "particles_half_composite";
+  String softFrameBuffer = m_softParticleDiv == 4 ? "particlesQuarter" : "particlesHalf";
+
+  List<Drawable> pendingSoft;
+  double pendingSoftArea = 0.0;
+  size_t softRunsBuffered = 0, softRunsSkipped = 0;
+  double softBufferedArea = 0.0;
+
+  auto beginSoftPass = [&]() -> bool {
+    if (!canBuffer || m_renderer->currentEffectName() != "world")
+      return false;
+    if (!m_renderer->copyEffectState("world", softEffect))
+      return false;
+    if (!m_renderer->clearFrameBuffer(softFrameBuffer))
+      return false;
+    if (!m_renderer->switchEffectConfig(softEffect))
+      return false;
+    if (!m_currentFullbright) {
+      // The reduced buffer has the screen size divided by the buffer scale, so the light map
+      // coordinates need the same scale to sample the same light.
+      float div = (float)m_softParticleDiv;
+      float lightScale = TilePixels * m_camera.pixelRatio();
+      Vec2F lightOffset = m_camera.worldToScreen(Vec2F(renderData.lightMinPosition));
+      m_renderer->setEffectParameter("lightMapScale", Vec2F(lightScale / div, lightScale / div));
+      m_renderer->setEffectParameter("lightMapOffset", Vec2F(lightOffset[0] / div, lightOffset[1] / div));
+    }
+    return true;
+  };
+
+  auto endSoftPass = [&]() {
+    m_renderer->flush();
+    if (m_renderer->switchEffectConfig(compositeEffect)) {
+      RenderQuad quad(
+          TexturePtr{},
+          RenderVertex{Vec2F(-1.0f, -1.0f), Vec2F(0.0f, 0.0f), Vec4B::filled(255), 0.0f},
+          RenderVertex{Vec2F(1.0f, -1.0f), Vec2F(1.0f, 0.0f), Vec4B::filled(255), 0.0f},
+          RenderVertex{Vec2F(1.0f, 1.0f), Vec2F(1.0f, 1.0f), Vec4B::filled(255), 0.0f},
+          RenderVertex{Vec2F(-1.0f, 1.0f), Vec2F(0.0f, 1.0f), Vec4B::filled(255), 0.0f});
+      m_renderer->render(quad);
+      m_renderer->flush();
+    }
+    m_renderer->switchEffectConfig("world");
+  };
+
+  auto flushPendingSoft = [&]() {
+    if (pendingSoft.empty())
+      return;
+    bool buffered = false;
+    if (canBuffer && pendingSoftArea >= (double)m_softParticleMinScreens * screenArea && beginSoftPass()) {
+      float scale = 1.0f / (float)m_softParticleDiv;
+      for (auto& drawable : pendingSoft)
+        drawDrawable(std::move(drawable), Directives(), scale);
+      endSoftPass();
+      softBufferedArea += pendingSoftArea;
+      ++softRunsBuffered;
+      buffered = true;
+    } else if (pendingSoftArea > 0.0) {
+      ++softRunsSkipped;
+    }
+    if (!buffered) {
+      for (auto& drawable : pendingSoft)
+        drawDrawable(std::move(drawable));
+    }
+    pendingSoft.clear();
+    pendingSoftArea = 0.0;
+  };
+
   for (Particle const& particle : *renderData.particles) {
     if (layer != particle.layer)
       continue;
@@ -614,8 +706,10 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
       continue;
 
     Vec2F size = Vec2F::filled(particle.size * m_camera.pixelRatio());
+    ++frameCount;
 
     if (particle.type == Particle::Type::Ember) {
+      flushPendingSoft();
       m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(),
           RectF(position - size / 2, position + size / 2),
           particle.color.toRgba(),
@@ -624,6 +718,7 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
     } else if (particle.type == Particle::Type::Streak) {
       // Draw a rotated quad streaking in the direction the particle is coming from.
       // Sadly this looks awful.
+      flushPendingSoft();
       Vec2F dir = particle.velocity.normalized();
       Vec2F sideHalf = dir.rot90() * m_camera.pixelRatio() * particle.size / 2;
       float length = particle.length * m_camera.pixelRatio();
@@ -654,9 +749,47 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
       drawable.rotate(particle.rotation);
       drawable.scale(particle.size);
       drawable.translate(particle.position);
-      drawDrawable(std::move(drawable));
+
+      bool soft = false;
+      double screenAreaPx = 0.0;
+      if (drawable.isImage() && (canBuffer || debug)) {
+        AssetPath const& imagePath = drawable.imagePart().image;
+        ImageSoftness info = m_drawablePainter->imageSoftness(imagePath);
+        if (info.valid) {
+          ++frameTextured;
+          auto const& transformation = drawable.imagePart().transformation;
+          Vec2F origin = transformation.transformVec2(Vec2F(0, 0));
+          Vec2F axisX = transformation.transformVec2(Vec2F(info.size[0], 0)) - origin;
+          Vec2F axisY = transformation.transformVec2(Vec2F(0, info.size[1])) - origin;
+          float zoom = m_camera.pixelRatio() * TilePixels;
+          double width = axisX.magnitude() * zoom;
+          double height = axisY.magnitude() * zoom;
+          screenAreaPx = width * height;
+          frameArea += screenAreaPx / screenArea;
+          if (debug && !m_loggedParticleImages.ptr(imagePath)) {
+            m_loggedParticleImages.set(imagePath, true);
+            Logger::info("Particle image '{}': {}x{}, {:.1f}% non-transparent, {} hard steps, {}",
+                AssetPath::join(imagePath), (int)info.size[0], (int)info.size[1],
+                info.nonzeroTexels ? 100.0 * info.nonzeroTexels / ((double)info.size[0] * info.size[1]) : 0.0,
+                info.hardSteps, info.soft ? "soft" : "hard-edged");
+          }
+          if (canBuffer && info.soft && std::min(width, height) >= (double)m_softParticleMinPixels) {
+            soft = true;
+            frameSoftArea += screenAreaPx / screenArea;
+          }
+        }
+      }
+
+      if (soft) {
+        pendingSoft.append(std::move(drawable));
+        pendingSoftArea += screenAreaPx;
+      } else {
+        flushPendingSoft();
+        drawDrawable(std::move(drawable));
+      }
 
     } else if (particle.type == Particle::Type::Text) {
+      flushPendingSoft();
       Vec2F position = m_camera.worldToScreen(particle.position);
       int size = min(128.0f, round((float)textParticleFontSize * m_camera.pixelRatio() * particle.size));
       if (size > 0) {
@@ -666,10 +799,43 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
         m_textPainter->setFont("");
         m_textPainter->renderText(particle.string, {position, HorizontalAnchor::HMidAnchor, VerticalAnchor::VMidAnchor});
       }
+    } else {
+      flushPendingSoft();
     }
   }
 
+  flushPendingSoft();
   m_renderer->flush();
+
+  if (debug) {
+    m_particleStatCount[layerIndex] += frameCount;
+    m_particleStatTextured[layerIndex] += frameTextured;
+    m_particleStatArea[layerIndex] += frameArea;
+    m_particleStatSoftArea[layerIndex] += frameSoftArea;
+    m_particleStatSoftRuns += softRunsBuffered;
+    m_particleStatSkippedRuns += softRunsSkipped;
+    m_particleStatBufferedArea += softBufferedArea / screenArea;
+    if (++m_particleStatFrames >= 300) {
+      double frames = (double)m_particleStatFrames;
+      Logger::info("Particle stats (average per frame over 300 frames): back: {:.1f} ({:.1f} textured, {:.2f} screens, {:.2f} soft), "
+                   "middle: {:.1f} ({:.1f} textured, {:.2f} screens, {:.2f} soft), front: {:.1f} ({:.1f} textured, {:.2f} screens, {:.2f} soft); "
+                   "soft passes {:.2f}/frame ({} runs), {:.2f} screens buffered, {} small runs kept full resolution",
+          m_particleStatCount[0] / frames, m_particleStatTextured[0] / frames, m_particleStatArea[0] / frames, m_particleStatSoftArea[0] / frames,
+          m_particleStatCount[1] / frames, m_particleStatTextured[1] / frames, m_particleStatArea[1] / frames, m_particleStatSoftArea[1] / frames,
+          m_particleStatCount[2] / frames, m_particleStatTextured[2] / frames, m_particleStatArea[2] / frames, m_particleStatSoftArea[2] / frames,
+          m_particleStatSoftRuns / frames, m_particleStatSoftRuns, m_particleStatBufferedArea / frames, m_particleStatSkippedRuns);
+      m_particleStatFrames = 0;
+      for (int i = 0; i < 3; ++i) {
+        m_particleStatCount[i] = 0;
+        m_particleStatTextured[i] = 0;
+        m_particleStatArea[i] = 0.0;
+        m_particleStatSoftArea[i] = 0.0;
+      }
+      m_particleStatSoftRuns = 0;
+      m_particleStatSkippedRuns = 0;
+      m_particleStatBufferedArea = 0.0;
+    }
+  }
 }
 
 void WorldPainter::renderBars(WorldRenderData& renderData, Directives const& renderDirectives) {
@@ -756,7 +922,7 @@ void WorldPainter::drawEntityLayer(List<Drawable> drawables, EntityHighlightEffe
   }
 }
 
-void WorldPainter::drawDrawable(Drawable drawable, Directives const& renderDirectives) {
+void WorldPainter::drawDrawable(Drawable drawable, Directives const& renderDirectives, float screenScale) {
   drawable.position = m_camera.worldToScreen(drawable.position);
   drawable.scale(m_camera.pixelRatio() * TilePixels, drawable.position);
 
@@ -769,7 +935,7 @@ void WorldPainter::drawDrawable(Drawable drawable, Directives const& renderDirec
   // if it's not on screen, there's a random chance to pre-load
   // pre-load is not done on every tick because it's expensive to look up images with long paths
   if (RectF::withSize(Vec2F(), Vec2F(m_camera.screenSize())).intersects(drawable.boundBox(false)))
-    m_drawablePainter->drawDrawable(drawable);
+    m_drawablePainter->drawDrawable(drawable, screenScale);
   else if (drawable.isImage() && Random::randf() < m_preloadTextureChance) {
     // FezzedOne: Exception handling required here.
     try {
