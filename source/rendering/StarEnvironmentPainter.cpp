@@ -918,6 +918,7 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
 }
 
 void EnvironmentPainter::renderBackOrbiters(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects) {
+  checkReloaded();
   for (auto const& orbiter : sky.backOrbiters(screenSize / pixelRatio))
     drawOrbiter(pixelRatio, screenSize, sky, orbiter, visibleScreenRects);
 
@@ -989,6 +990,7 @@ void EnvironmentPainter::renderPlanetHorizon(float pixelRatio, Vec2F const& scre
 }
 
 void EnvironmentPainter::renderFrontOrbiters(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects) {
+  checkReloaded();
   for (auto const& orbiter : sky.frontOrbiters(screenSize / pixelRatio))
     drawOrbiter(pixelRatio, screenSize, sky, orbiter, visibleScreenRects);
 
@@ -1553,14 +1555,27 @@ void EnvironmentPainter::drawOrbiter(float pixelRatio, Vec2F const& screenSize, 
   if (!texture) return;
   Vec2F texSize = Vec2F(texture->size());
 
+  // Crop the sprite to the non-transparent part of its image (same picture, less fill).
+  RectF uv = RectF::withSize(Vec2F(), texSize);
+  if (m_parallaxTrim) {
+    auto bounds = parallaxBounds(AssetPath(orbiter.image), texture->size());
+    if (bounds) {
+      if (bounds->empty)
+        return;
+      uv = bounds->rect;
+    }
+  }
+
   Mat3F renderMatrix = Mat3F::rotation(orbiter.angle, position);
-  RectF renderRect = RectF::withCenter(position, texSize * orbiter.scale * pixelRatio);
+  float extent = orbiter.scale * pixelRatio;
+  Vec2F texCenter = texSize / 2.0f;
+  auto texCorner = [&](float u, float v) { return renderMatrix.transformVec2(position + (Vec2F(u, v) - texCenter) * extent); };
   Vec4B renderColor = Vec4B(255, 255, 255, 255 * alpha);
 
-  Vec2F c0 = renderMatrix.transformVec2(renderRect.min());
-  Vec2F c1 = renderMatrix.transformVec2(Vec2F{renderRect.xMax(), renderRect.yMin()});
-  Vec2F c2 = renderMatrix.transformVec2(renderRect.max());
-  Vec2F c3 = renderMatrix.transformVec2(Vec2F{renderRect.xMin(), renderRect.yMax()});
+  Vec2F c0 = texCorner(uv.xMin(), uv.yMin());
+  Vec2F c1 = texCorner(uv.xMax(), uv.yMin());
+  Vec2F c2 = texCorner(uv.xMax(), uv.yMax());
+  Vec2F c3 = texCorner(uv.xMin(), uv.yMax());
 
   // Skip the sprite when none of the screen areas left visible touches its bounds.
   if (visibleScreenRects && !visibleScreenRects->empty()) {
@@ -1580,10 +1595,10 @@ void EnvironmentPainter::drawOrbiter(float pixelRatio, Vec2F const& screenSize, 
   }
 
   m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), std::move(texture),
-      c0, Vec2F(0, 0),
-      c1, Vec2F(texSize[0], 0),
-      c2, Vec2F(texSize[0], texSize[1]),
-      c3, Vec2F(0, texSize[1]),
+      c0, Vec2F(uv.xMin(), uv.yMin()),
+      c1, Vec2F(uv.xMax(), uv.yMin()),
+      c2, Vec2F(uv.xMax(), uv.yMax()),
+      c3, Vec2F(uv.xMin(), uv.yMax()),
       renderColor, 0.0f);
 }
 
