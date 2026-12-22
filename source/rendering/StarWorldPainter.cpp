@@ -383,7 +383,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
     else
       pieces.append(RectI(0, 0, (int)camScreen[0], (int)camScreen[1]));
 
-    constexpr size_t MaxSkyPieces = 128;
+    constexpr size_t MaxSkyPieces = 256;
     bool ok = true;
     List<RectI> visible = m_environmentPainter->visibleRectsOutsideOpaqueParallax(
         pieces, (int)camScreen[0], (int)camScreen[1], MaxSkyPieces, ok);
