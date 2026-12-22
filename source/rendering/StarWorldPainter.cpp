@@ -451,12 +451,14 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   if (isFullbright) {
     m_renderer->setEffectTexture("lightMap", Image::filled(Vec2U(1, 1), {255, 255, 255, 255}, PixelFormat::RGB24));
     m_renderer->setEffectTexture("tileLightMap", Image::filled(Vec2U(1, 1), {0, 0, 0, 0}, PixelFormat::RGBA32));
+    m_renderer->setEffectParameter("hasTileLightMap", false);
     m_renderer->setEffectParameter("lightMapMultiplier", 1.0f);
   } else {
     if (!fancyLighting) {
       adjustLighting(renderData, lightMultiplier);
       m_renderer->setEffectTexture("lightMap", renderData.lightMap);
       m_renderer->setEffectTexture("tileLightMap", renderData.tileLightMap);
+      m_renderer->setEffectParameter("hasTileLightMap", renderData.tileLightMap.size()[0] > 1);
     }
     m_renderer->setEffectParameter("lightMapMultiplier", m_assets->json("/rendering.config:lightMapMultiplier").toFloat());
     m_renderer->setEffectParameter("lightMapScale", Vec2F::filled(TilePixels * m_camera.pixelRatio()));
