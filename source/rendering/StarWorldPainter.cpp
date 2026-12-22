@@ -577,6 +577,8 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   if (el.overlays) drawDrawableSet(renderData.foregroundOverlays, m_overlayRenderDirectives.foregroundOverlays);
   renderEntitiesUntil(RenderLayerFrontParticle);
   if (el.particles) renderParticles(renderData, Particle::Layer::Front, m_overlayRenderDirectives.particles);
+  if (gpuTimers)
+    finishParticleStats();
   if (stageCallback)
     stageCallback(RenderStage::PostForeground);
 
@@ -815,27 +817,30 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
     m_particleStatSoftRuns += softRunsBuffered;
     m_particleStatSkippedRuns += softRunsSkipped;
     m_particleStatBufferedArea += softBufferedArea / screenArea;
-    if (++m_particleStatFrames >= 300) {
-      double frames = (double)m_particleStatFrames;
-      Logger::info("Particle stats (average per frame over 300 frames): back: {:.1f} ({:.1f} textured, {:.2f} screens, {:.2f} soft), "
-                   "middle: {:.1f} ({:.1f} textured, {:.2f} screens, {:.2f} soft), front: {:.1f} ({:.1f} textured, {:.2f} screens, {:.2f} soft); "
-                   "soft passes {:.2f}/frame ({} runs), {:.2f} screens buffered, {} small runs kept full resolution",
-          m_particleStatCount[0] / frames, m_particleStatTextured[0] / frames, m_particleStatArea[0] / frames, m_particleStatSoftArea[0] / frames,
-          m_particleStatCount[1] / frames, m_particleStatTextured[1] / frames, m_particleStatArea[1] / frames, m_particleStatSoftArea[1] / frames,
-          m_particleStatCount[2] / frames, m_particleStatTextured[2] / frames, m_particleStatArea[2] / frames, m_particleStatSoftArea[2] / frames,
-          m_particleStatSoftRuns / frames, m_particleStatSoftRuns, m_particleStatBufferedArea / frames, m_particleStatSkippedRuns);
-      m_particleStatFrames = 0;
-      for (int i = 0; i < 3; ++i) {
-        m_particleStatCount[i] = 0;
-        m_particleStatTextured[i] = 0;
-        m_particleStatArea[i] = 0.0;
-        m_particleStatSoftArea[i] = 0.0;
-      }
-      m_particleStatSoftRuns = 0;
-      m_particleStatSkippedRuns = 0;
-      m_particleStatBufferedArea = 0.0;
-    }
   }
+}
+
+void WorldPainter::finishParticleStats() {
+  if (++m_particleStatFrames < 300)
+    return;
+  double frames = (double)m_particleStatFrames;
+  Logger::info("Particle stats (average per frame over 300 frames): back: {:.1f} ({:.1f} textured, {:.2f} screens, {:.2f} soft), "
+               "middle: {:.1f} ({:.1f} textured, {:.2f} screens, {:.2f} soft), front: {:.1f} ({:.1f} textured, {:.2f} screens, {:.2f} soft); "
+               "soft passes {:.2f}/frame ({} runs), {:.2f} screens buffered, {} small runs kept full resolution",
+      m_particleStatCount[0] / frames, m_particleStatTextured[0] / frames, m_particleStatArea[0] / frames, m_particleStatSoftArea[0] / frames,
+      m_particleStatCount[1] / frames, m_particleStatTextured[1] / frames, m_particleStatArea[1] / frames, m_particleStatSoftArea[1] / frames,
+      m_particleStatCount[2] / frames, m_particleStatTextured[2] / frames, m_particleStatArea[2] / frames, m_particleStatSoftArea[2] / frames,
+      m_particleStatSoftRuns / frames, m_particleStatSoftRuns, m_particleStatBufferedArea / frames, m_particleStatSkippedRuns);
+  m_particleStatFrames = 0;
+  for (int i = 0; i < 3; ++i) {
+    m_particleStatCount[i] = 0;
+    m_particleStatTextured[i] = 0;
+    m_particleStatArea[i] = 0.0;
+    m_particleStatSoftArea[i] = 0.0;
+  }
+  m_particleStatSoftRuns = 0;
+  m_particleStatSkippedRuns = 0;
+  m_particleStatBufferedArea = 0.0;
 }
 
 void WorldPainter::renderBars(WorldRenderData& renderData, Directives const& renderDirectives) {

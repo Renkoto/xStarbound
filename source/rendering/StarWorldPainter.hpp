@@ -64,6 +64,7 @@ public:
 private:
   bool m_skyOcclusionAllowed = true;
   void renderParticles(WorldRenderData& renderData, Particle::Layer layer, Directives const& renderDirectives = Directives());
+  void finishParticleStats();
   void renderBars(WorldRenderData& renderData, Directives const& renderDirectives = Directives());
 
   void drawEntityLayer(List<Drawable> drawables, EntityHighlightEffect highlightEffect = EntityHighlightEffect());
