@@ -1,5 +1,6 @@
 #include "StarEnvironmentPainter.hpp"
 #include <algorithm>
+#include "StarDrawablePainter.hpp"
 #include "StarJsonExtra.hpp"
 #include "StarLexicalCast.hpp"
 #include "StarLogging.hpp"
@@ -502,82 +503,29 @@ EnvironmentPainter::ParallaxCells EnvironmentPainter::parallaxCells(AssetPath co
 
   ParallaxCells result;
   auto image = Root::singleton().assets()->tryImage(path);
-  if (image && image->size() == textureSize
-      && (image->pixelFormat() == PixelFormat::RGBA32 || image->pixelFormat() == PixelFormat::BGRA32)) {
-    unsigned const cell = 16;
-    unsigned const margin = 2;
-    unsigned width = image->width(), height = image->height();
-    unsigned cols = (width + cell - 1) / cell, rows = (height + cell - 1) / cell;
-    List<uint8_t> used((size_t)cols * rows, 0);
-    uint8_t const* data = image->data();
-    for (unsigned y = 0; y < height; ++y) {
-      uint8_t const* row = data + (size_t)y * width * 4;
-      for (unsigned x = 0; x < width; ++x) {
-        if (row[x * 4 + 3] == 0)
-          continue;
-        // Mark the cell of this texel and any neighbour cell within the filtering margin.
-        unsigned cx0 = (x >= margin ? x - margin : 0) / cell, cx1 = std::min(width - 1, x + margin) / cell;
-        unsigned cy0 = (y >= margin ? y - margin : 0) / cell, cy1 = std::min(height - 1, y + margin) / cell;
-        for (unsigned cy = cy0; cy <= cy1; ++cy)
-          for (unsigned cx = cx0; cx <= cx1; ++cx)
-            used[(size_t)cy * cols + cx] = 1;
-      }
-    }
-
-    // Merge horizontal runs, then runs with identical extents on consecutive rows.
-    struct Run { unsigned x0, x1, y0, y1; };
-    List<Run> open, finished;
-    for (unsigned cy = 0; cy < rows; ++cy) {
-      List<Run> current;
-      for (unsigned cx = 0; cx < cols;) {
-        if (!used[(size_t)cy * cols + cx]) { ++cx; continue; }
-        unsigned start = cx;
-        while (cx < cols && used[(size_t)cy * cols + cx]) ++cx;
-        current.append({start, cx, cy, cy + 1});
-      }
-      List<Run> nextOpen;
-      for (auto const& run : current) {
-        bool merged = false;
-        for (auto& o : open) {
-          if (o.x0 == run.x0 && o.x1 == run.x1 && o.y1 == cy) {
-            o.y1 = cy + 1;
-            nextOpen.append(o);
-            o.x0 = o.x1 = 0; // consumed
-            merged = true;
-            break;
-          }
-        }
-        if (!merged)
-          nextOpen.append(run);
-      }
-      for (auto const& o : open)
-        if (o.x1 != 0)
-          finished.append(o);
-      open = std::move(nextOpen);
-    }
-    for (auto const& o : open)
-      finished.append(o);
-
-    // Only split when the pieces are few and skip a good part of the image bounds. More quads or
-    // mostly full images cost more than they save.
-    if (finished.size() > 1 && finished.size() <= 64) {
+  if (image && image->size() == textureSize) {
+    // Try grids from fine to coarse (the cell size doubles) and keep the finest one that fits in
+    // the rectangle budget, when it skips a good part of the image bounds. More quads, or pieces
+    // that cover most of the bounds, cost more than they save.
+    unsigned maxDim = std::max(image->width(), image->height());
+    for (unsigned cell = 16; cell <= std::max(16u, maxDim); cell *= 2) {
+      auto rects = imageCellRects(*image, cell, 2, 64);
+      if (!rects) // Too fragmented at this cell size; try a coarser one.
+        continue;
       uint64_t cellArea = 0;
-      unsigned bx0 = cols, bx1 = 0, by0 = rows, by1 = 0;
-      for (auto const& run : finished) {
-        cellArea += (uint64_t)(run.x1 - run.x0) * (uint64_t)(run.y1 - run.y0);
-        bx0 = std::min(bx0, run.x0);
-        bx1 = std::max(bx1, run.x1);
-        by0 = std::min(by0, run.y0);
-        by1 = std::max(by1, run.y1);
+      float bx0 = std::numeric_limits<float>::max(), by0 = std::numeric_limits<float>::max();
+      float bx1 = 0, by1 = 0;
+      for (RectF const& r : *rects) {
+        cellArea += (uint64_t)((double)r.width() * (double)r.height());
+        bx0 = std::min(bx0, r.xMin());
+        bx1 = std::max(bx1, r.xMax());
+        by0 = std::min(by0, r.yMin());
+        by1 = std::max(by1, r.yMax());
       }
-      uint64_t boundsArea = (uint64_t)(bx1 - bx0) * (uint64_t)(by1 - by0);
-      if (boundsArea > 0 && cellArea * 4 <= boundsArea * 3) {
-        auto rects = make_shared<List<RectF>>();
-        for (auto const& run : finished)
-          rects->append(RectF(Vec2F(run.x0 * cell, run.y0 * cell),
-              Vec2F(std::min(width, run.x1 * cell), std::min(height, run.y1 * cell))));
+      uint64_t boundsArea = rects->empty() ? 0 : (uint64_t)((double)(bx1 - bx0) * (double)(by1 - by0));
+      if (boundsArea > 0 && cellArea * 4 <= boundsArea * 3)
         result = rects;
-      }
+      break;
     }
   }
 

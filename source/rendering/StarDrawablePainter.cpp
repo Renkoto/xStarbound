@@ -5,23 +5,15 @@
 
 namespace Star {
 
-shared_ptr<List<RectF> const> drawableImageCells(AssetPath const& path, Vec2U textureSize) {
-  auto image = Root::singleton().assets()->tryImage(path);
-  if (!image || image->size() != textureSize)
+shared_ptr<List<RectF> const> imageCellRects(Image const& image, unsigned cell, unsigned margin, size_t maxRects) {
+  if (image.pixelFormat() != PixelFormat::RGBA32 && image.pixelFormat() != PixelFormat::BGRA32)
     return {};
-  if (image->pixelFormat() != PixelFormat::RGBA32 && image->pixelFormat() != PixelFormat::BGRA32)
+  unsigned width = image.width(), height = image.height();
+  if (width == 0 || height == 0 || cell == 0)
     return {};
-
-  unsigned width = image->width(), height = image->height();
-  // Small images are cheaper to draw as one quad.
-  if (width < 64 || height < 64)
-    return {};
-
-  unsigned const cell = 16;
-  unsigned const margin = 2;
   unsigned cols = (width + cell - 1) / cell, rows = (height + cell - 1) / cell;
   List<uint8_t> used((size_t)cols * rows, 0);
-  uint8_t const* data = image->data();
+  uint8_t const* data = image.data();
   for (unsigned y = 0; y < height; ++y) {
     uint8_t const* row = data + (size_t)y * width * 4;
     for (unsigned x = 0; x < width; ++x) {
@@ -70,29 +62,70 @@ shared_ptr<List<RectF> const> drawableImageCells(AssetPath const& path, Vec2U te
   for (auto const& o : open)
     finished.append(o);
 
-  // Only split when the pieces are few and skip a good part of the image bounds. More quads or
-  // mostly full images cost more than they save.
-  if (finished.size() > 1 && finished.size() <= 64) {
-    uint64_t cellArea = 0;
-    unsigned bx0 = cols, bx1 = 0, by0 = rows, by1 = 0;
-    for (auto const& run : finished) {
-      cellArea += (uint64_t)(run.x1 - run.x0) * (uint64_t)(run.y1 - run.y0);
-      bx0 = std::min(bx0, run.x0);
-      bx1 = std::max(bx1, run.x1);
-      by0 = std::min(by0, run.y0);
-      by1 = std::max(by1, run.y1);
+  if (finished.size() > maxRects)
+    return {};
+
+  auto rects = make_shared<List<RectF>>();
+  for (auto const& run : finished)
+    rects->append(RectF(Vec2F(run.x0 * cell, run.y0 * cell),
+        Vec2F(std::min(width, run.x1 * cell), std::min(height, run.y1 * cell))));
+  return rects;
+}
+
+shared_ptr<List<RectF> const> drawableImageCells(AssetPath const& path, Vec2U textureSize) {
+  auto image = Root::singleton().assets()->tryImage(path);
+  if (!image || image->size() != textureSize)
+    return {};
+  if (image->pixelFormat() != PixelFormat::RGBA32 && image->pixelFormat() != PixelFormat::BGRA32)
+    return {};
+
+  unsigned width = image->width(), height = image->height();
+  uint8_t const* data = image->data();
+
+  // Bounds of the texels that draw something.
+  unsigned minX = width, maxX = 0, minY = height, maxY = 0;
+  for (unsigned y = 0; y < height; ++y) {
+    uint8_t const* row = data + (size_t)y * width * 4;
+    for (unsigned x = 0; x < width; ++x) {
+      if (row[x * 4 + 3] == 0)
+        continue;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      maxY = y;
     }
-    uint64_t boundsArea = (uint64_t)(bx1 - bx0) * (uint64_t)(by1 - by0);
-    if (boundsArea > 0 && cellArea * 4 <= boundsArea * 3) {
-      auto rects = make_shared<List<RectF>>();
-      for (auto const& run : finished)
-        rects->append(RectF(Vec2F(run.x0 * cell, run.y0 * cell),
-            Vec2F(std::min(width, run.x1 * cell), std::min(height, run.y1 * cell))));
-      return rects;
+  }
+  if (minX > maxX || minY > maxY)
+    return make_shared<List<RectF> const>();
+
+  // Leave a margin so texture filtering at the edges gives the same result as the full quad.
+  float const margin = 2.0f;
+  RectF bounds(
+      Vec2F(std::max(0.0f, (float)minX - margin), std::max(0.0f, (float)minY - margin)),
+      Vec2F(std::min((float)width, (float)maxX + 1.0f + margin), std::min((float)height, (float)maxY + 1.0f + margin)));
+  double bestArea = (double)bounds.width() * (double)bounds.height();
+  List<RectF> best{bounds};
+
+  // Large images: try grids from fine to coarse (the cell size doubles) and keep the finest one
+  // that fits in the rectangle budget, when it skips a good part of the content bounds.
+  if (width >= 64 && height >= 64) {
+    for (unsigned cell = 16; cell <= std::max(width, height); cell *= 2) {
+      auto rects = imageCellRects(*image, cell, 2, 64);
+      if (!rects) // Too fragmented at this cell size; try a coarser one.
+        continue;
+      double area = 0;
+      for (RectF const& r : *rects)
+        area += (double)r.width() * (double)r.height();
+      // More quads, or pieces that cover most of the bounds, cost more than they save.
+      if (area > 0 && area * 4.0 <= bestArea * 3.0) {
+        best = *rects;
+        bestArea = area;
+      }
+      break;
     }
   }
 
-  return {};
+  return make_shared<List<RectF> const>(best);
 }
 
 DrawablePainter::DrawablePainter(RendererPtr renderer, AssetTextureGroupPtr textureGroup) {
