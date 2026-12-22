@@ -1412,10 +1412,13 @@ TextureFiltering OpenGl20Renderer::GlTextureGroup::filtering() const {
 }
 
 TexturePtr OpenGl20Renderer::GlTextureGroup::create(Image const& texture) {
-  // If the image is empty, or would not fit in the texture atlas with border
-  // pixels, just create a regular texture
+  // If the image is empty, is large, or would not fit in the texture atlas with border
+  // pixels, just create a regular texture. Large images (cinematic frames, big parallax layers)
+  // skip the border copy into the shared atlas and the multi-megabyte atlas allocations.
+  constexpr unsigned MaxAtlasImageSize = 256;
   Vec2U atlasTextureSize = textureAtlasSet.atlasTextureSize();
-  if (texture.empty() || texture.width() + 2 > atlasTextureSize[0] || texture.height() + 2 > atlasTextureSize[1])
+  if (texture.empty() || texture.width() > MaxAtlasImageSize || texture.height() > MaxAtlasImageSize
+      || texture.width() + 2 > atlasTextureSize[0] || texture.height() + 2 > atlasTextureSize[1])
     return createGlTexture(texture, TextureAddressing::Clamp, textureAtlasSet.textureFiltering);
 
   auto glGroupedTexture = make_ref<GlGroupedTexture>();
