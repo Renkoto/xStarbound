@@ -1594,6 +1594,25 @@ void EnvironmentPainter::drawOrbiter(float pixelRatio, Vec2F const& screenSize, 
       return;
   }
 
+  // Draw only the non-empty cells of the sprite when that cuts a good part of its area.
+  if (m_parallaxTrim) {
+    if (auto cells = parallaxCells(AssetPath(orbiter.image), texture->size())) {
+      for (RectF const& cellRect : *cells) {
+        Vec2F lowerLeft = texCorner(cellRect.xMin(), cellRect.yMin());
+        Vec2F lowerRight = texCorner(cellRect.xMax(), cellRect.yMin());
+        Vec2F upperRight = texCorner(cellRect.xMax(), cellRect.yMax());
+        Vec2F upperLeft = texCorner(cellRect.xMin(), cellRect.yMax());
+        m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), texture,
+            lowerLeft, Vec2F(cellRect.xMin(), cellRect.yMin()),
+            lowerRight, Vec2F(cellRect.xMax(), cellRect.yMin()),
+            upperRight, Vec2F(cellRect.xMax(), cellRect.yMax()),
+            upperLeft, Vec2F(cellRect.xMin(), cellRect.yMax()),
+            renderColor, 0.0f);
+      }
+      return;
+    }
+  }
+
   m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), std::move(texture),
       c0, Vec2F(uv.xMin(), uv.yMin()),
       c1, Vec2F(uv.xMax(), uv.yMin()),
