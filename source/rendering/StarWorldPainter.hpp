@@ -122,10 +122,11 @@ private:
 
   // Soft particle pass: large soft images (fog, dust, glows) are drawn into a small frame buffer and
   // blended over the world in one pass per particle layer, which cuts their fill cost.
+  // softParticlesDiv is the buffer divisor: 4 (default, quarter size) or 2 (half size).
   // softParticlesMinScreens skips the pass when the layer has less soft area than that.
   // Set softParticles to false to disable.
   bool m_softParticlesAllowed = false;
-  int m_softParticleDiv = 2;
+  int m_softParticleDiv = 4;
   float m_softParticleMinScreens = 0.5f;
   float m_softParticleMinPixels = 24.0f;
   bool m_currentFullbright = false;

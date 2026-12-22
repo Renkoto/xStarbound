@@ -179,8 +179,10 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
 
   // Large soft particle images (weather dust, fog, glows) cover the screen many times and cost a lot of
   // fill rate. Draw them into a smaller buffer and blend it over the world in one pass per layer.
+  // Quarter resolution is the default: at a sixteenth of the area the fill cost is minimal and the
+  // soft images still look the same. Set softParticlesDiv to 2 to use half resolution instead.
   m_softParticlesAllowed = configuration->get("softParticles").optBool().value(true) && !fancyLighting;
-  m_softParticleDiv = configuration->get("softParticlesDiv").optInt().value(2) == 4 ? 4 : 2;
+  m_softParticleDiv = configuration->get("softParticlesDiv").optInt().value(4) == 2 ? 2 : 4;
   m_softParticleMinScreens = configuration->get("softParticlesMinScreens").optFloat().value(0.5f);
   m_softParticleMinPixels = configuration->get("softParticlesMinPixels").optFloat().value(24.0f);
   if (m_drawablePainter)
