@@ -95,6 +95,9 @@ private:
 
   void drawDrawable(Drawable const& drawable, float drawableScale, Vec2F const& drawableTranslation);
   bool imageOpaque(AssetPath const& path, Vec2U textureSize);
+  shared_ptr<List<RectF> const> imageCells(AssetPath const& path, Vec2U textureSize);
+  // True when this drawable is a fully opaque image whose screen quad covers the whole window.
+  bool drawableCoversWindow(Drawable const& drawable, float panelScale, Vec2F const& panelTranslation, Vec2F const& windowSize);
 
   void updateCamera(float timecode);
 
@@ -144,6 +147,8 @@ private:
 
   // Whether each cinematic image is fully opaque, keyed by asset path.
   HashMap<AssetPath, bool> m_opaqueImages;
+  // Non-transparent cell rectangles of cinematic images, keyed by asset path.
+  HashMap<AssetPath, shared_ptr<List<RectF> const>> m_imageCells;
 };
 
 }
