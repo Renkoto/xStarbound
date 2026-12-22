@@ -157,7 +157,7 @@ private:
     HashSet<TexturePtr> usedTextures;
     List<GlVertexBuffer> vertexBuffers;
 
-    bool useMultiTexturing;
+    bool useMultiTexturing = true;
   };
 
   struct EffectParameter {
@@ -345,8 +345,8 @@ private:
 
   Maybe<RectI> m_scissorRect;
 
-  bool m_limitTextureGroupSize;
-  bool m_useMultiTexturing;
+  bool m_limitTextureGroupSize = false;
+  bool m_useMultiTexturing = true;
   List<shared_ptr<GlTextureGroup>> m_liveTextureGroups;
 
   List<RenderPrimitive> m_immediatePrimitives;

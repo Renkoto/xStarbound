@@ -1172,6 +1172,9 @@ void OpenGl20Renderer::setSizeLimitEnabled(bool enabled) {
 
 void OpenGl20Renderer::setMultiTexturingEnabled(bool enabled) {
   m_useMultiTexturing = enabled;
+  // The immediate buffer is created before this is ever called, so it has to follow the setting too.
+  if (m_immediateRenderBuffer)
+    m_immediateRenderBuffer->useMultiTexturing = enabled;
 }
 
 TextureGroupPtr OpenGl20Renderer::createTextureGroup(TextureGroupSize textureSize, TextureFiltering filtering) {
@@ -1772,7 +1775,7 @@ void OpenGl20Renderer::renderGlBuffer(GlRenderBuffer const& renderBuffer, Mat3F 
 
     if (m_currentEffect) {
       if (m_currentEffect->includeVBTextures) {
-        for (size_t i = 0; i < vb.textures.size(); ++i) {
+        for (size_t i = 0; i < std::min(vb.textures.size(), m_textureSizeUniforms.size()); ++i) {
           if (m_textureSizeUniforms[i] != -1)
             glUniform2f(m_textureSizeUniforms[i], vb.textures[i].size[0], vb.textures[i].size[1]);
           glActiveTexture(GL_TEXTURE0 + i);
