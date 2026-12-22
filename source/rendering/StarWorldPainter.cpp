@@ -178,7 +178,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   auto gpuMark = [&](char const* name) { if (gpuTimers) m_renderer->gpuTimerMark(name); };
 
   // Large soft particle images (weather dust, fog, glows) cover the screen many times and cost a lot of
-  // fill rate. Draw them into a smaller buffer and blend it over the world in one pass.
+  // fill rate. Draw them into a smaller buffer and blend it over the world in one pass per layer.
   m_softParticlesAllowed = configuration->get("softParticles").optBool().value(true) && !fancyLighting;
   m_softParticleDiv = configuration->get("softParticlesDiv").optInt().value(2) == 4 ? 4 : 2;
   m_softParticleMinScreens = configuration->get("softParticlesMinScreens").optFloat().value(0.5f);
@@ -634,14 +634,24 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
   String compositeEffect = m_softParticleDiv == 4 ? "particles_quarter_composite" : "particles_half_composite";
   String softFrameBuffer = m_softParticleDiv == 4 ? "particlesQuarter" : "particlesHalf";
 
-  struct SoftItem {
+  // Every particle of the layer is collected first so all soft ones can share a single
+  // reduced-resolution pass, no matter how soft and sharp particles are interleaved in the list.
+  struct ParticleItem {
     Drawable drawable;
     RenderQuad quad;
+    String text;
+    Vec2F textPosition;
+    Color textColor;
+    int textSize = 0;
+    double area = 0.0;
     bool isQuad = false;
+    bool isText = false;
+    bool soft = false;
   };
-  List<SoftItem> pendingSoft;
-  double pendingSoftArea = 0.0;
-  size_t softRunsBuffered = 0, softRunsSkipped = 0, softQuadsBuffered = 0;
+  List<ParticleItem> items;
+  double softArea = 0.0;
+  size_t firstSoft = NPos;
+  size_t softPasses = 0, softLayersSkipped = 0, softQuadsBuffered = 0;
   double softBufferedArea = 0.0, softSkippedArea = 0.0;
 
   auto beginSoftPass = [&]() -> bool {
@@ -680,43 +690,26 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
     m_renderer->switchEffectConfig("world");
   };
 
-  auto flushPendingSoft = [&]() {
-    if (pendingSoft.empty())
-      return;
-    bool buffered = false;
-    if (canBuffer && pendingSoftArea >= (double)m_softParticleMinScreens * screenArea && beginSoftPass()) {
-      float scale = 1.0f / (float)m_softParticleDiv;
-      for (auto& item : pendingSoft) {
-        if (item.isQuad) {
-          RenderQuad quad = std::move(item.quad);
-          quad.a.screenCoordinate *= scale;
-          quad.b.screenCoordinate *= scale;
-          quad.c.screenCoordinate *= scale;
-          quad.d.screenCoordinate *= scale;
-          m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), std::move(quad));
-          ++softQuadsBuffered;
-        } else {
-          drawDrawable(std::move(item.drawable), Directives(), scale);
-        }
+  auto drawItem = [&](ParticleItem& item, float scale) {
+    if (item.isText) {
+      if (item.textSize > 0) {
+        m_textPainter->setFontSize(item.textSize);
+        m_textPainter->setFontColor(item.textColor.toRgba());
+        m_textPainter->setProcessingDirectives("");
+        m_textPainter->setFont("");
+        m_textPainter->renderText(item.text, {item.textPosition, HorizontalAnchor::HMidAnchor, VerticalAnchor::VMidAnchor});
       }
-      endSoftPass();
-      softBufferedArea += pendingSoftArea;
-      ++softRunsBuffered;
-      buffered = true;
-    } else if (pendingSoftArea > 0.0) {
-      ++softRunsSkipped;
-      softSkippedArea += pendingSoftArea;
-    }
-    if (!buffered) {
-      for (auto& item : pendingSoft) {
-        if (item.isQuad)
-          m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), std::move(item.quad));
-        else
-          drawDrawable(std::move(item.drawable));
+    } else if (item.isQuad) {
+      if (scale != 1.0f) {
+        item.quad.a.screenCoordinate *= scale;
+        item.quad.b.screenCoordinate *= scale;
+        item.quad.c.screenCoordinate *= scale;
+        item.quad.d.screenCoordinate *= scale;
       }
+      m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), std::move(item.quad));
+    } else {
+      drawDrawable(std::move(item.drawable), Directives(), scale);
     }
-    pendingSoft.clear();
-    pendingSoftArea = 0.0;
   };
 
   for (Particle const& particle : *renderData.particles) {
@@ -744,17 +737,18 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
       }
       // Large flat colour quads (weather dust, snow, fog) cover the screen many times, so they go
       // into the same reduced-resolution buffer as soft images.
+      ParticleItem item;
+      item.isQuad = true;
+      item.quad = std::move(quad);
       if (canBuffer && sidePx >= (double)m_softParticleMinPixels) {
-        SoftItem item;
-        item.isQuad = true;
-        item.quad = std::move(quad);
-        pendingSoft.append(std::move(item));
-        pendingSoftArea += areaPx;
+        item.soft = true;
+        item.area = areaPx;
+        if (firstSoft == NPos)
+          firstSoft = items.size();
+        softArea += areaPx;
         frameSoftArea += areaPx / screenArea;
-      } else {
-        flushPendingSoft();
-        m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), std::move(quad));
       }
+      items.append(std::move(item));
 
     } else if (particle.type == Particle::Type::Streak) {
       // Draw a rotated quad streaking in the direction the particle is coming from.
@@ -775,17 +769,18 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
         if (widthPx >= (double)(2 * m_softParticleDiv) && std::abs((double)length) >= (double)m_softParticleMinPixels)
           ++frameQuadLarge;
       }
+      ParticleItem item;
+      item.isQuad = true;
+      item.quad = std::move(quad);
       if (canBuffer && widthPx >= (double)(2 * m_softParticleDiv) && std::abs((double)length) >= (double)m_softParticleMinPixels) {
-        SoftItem item;
-        item.isQuad = true;
-        item.quad = std::move(quad);
-        pendingSoft.append(std::move(item));
-        pendingSoftArea += areaPx;
+        item.soft = true;
+        item.area = areaPx;
+        if (firstSoft == NPos)
+          firstSoft = items.size();
+        softArea += areaPx;
         frameSoftArea += areaPx / screenArea;
-      } else {
-        flushPendingSoft();
-        m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), std::move(quad));
       }
+      items.append(std::move(item));
 
     } else if (particle.type == Particle::Type::Textured || particle.type == Particle::Type::Animated) {
       Drawable drawable;
@@ -840,33 +835,65 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
         }
       }
 
+      ParticleItem item;
+      item.drawable = std::move(drawable);
       if (soft) {
-        SoftItem item;
-        item.drawable = std::move(drawable);
-        pendingSoft.append(std::move(item));
-        pendingSoftArea += screenAreaPx;
-      } else {
-        flushPendingSoft();
-        drawDrawable(std::move(drawable));
+        item.soft = true;
+        item.area = screenAreaPx;
+        if (firstSoft == NPos)
+          firstSoft = items.size();
+        softArea += screenAreaPx;
       }
+      items.append(std::move(item));
 
     } else if (particle.type == Particle::Type::Text) {
-      flushPendingSoft();
-      Vec2F position = m_camera.worldToScreen(particle.position);
-      int size = min(128.0f, round((float)textParticleFontSize * m_camera.pixelRatio() * particle.size));
-      if (size > 0) {
-        m_textPainter->setFontSize(size);
-        m_textPainter->setFontColor(particle.color.toRgba());
-        m_textPainter->setProcessingDirectives("");
-        m_textPainter->setFont("");
-        m_textPainter->renderText(particle.string, {position, HorizontalAnchor::HMidAnchor, VerticalAnchor::VMidAnchor});
-      }
-    } else {
-      flushPendingSoft();
+      ParticleItem item;
+      item.isText = true;
+      item.text = particle.string;
+      item.textPosition = position;
+      item.textColor = particle.color;
+      item.textSize = min(128.0f, round((float)textParticleFontSize * m_camera.pixelRatio() * particle.size));
+      items.append(std::move(item));
     }
   }
 
-  flushPendingSoft();
+  // Items before the first soft one are drawn in place. Then all soft items go into one
+  // reduced-resolution pass and are blended over the world with a single composite. Sharp items
+  // that came after the first soft one are drawn after the composite, so they keep full
+  // resolution. If the pass cannot start, everything after the prefix is drawn at full resolution.
+  bool const wantSoft = canBuffer && firstSoft != NPos
+      && softArea >= (double)m_softParticleMinScreens * screenArea;
+  bool buffered = false;
+  if (wantSoft) {
+    for (size_t i = 0; i < firstSoft; ++i)
+      drawItem(items[i], 1.0f);
+    if (beginSoftPass()) {
+      float scale = 1.0f / (float)m_softParticleDiv;
+      for (auto& item : items) {
+        if (!item.soft)
+          continue;
+        if (item.isQuad)
+          ++softQuadsBuffered;
+        drawItem(item, scale);
+      }
+      endSoftPass();
+      softBufferedArea += softArea;
+      ++softPasses;
+      buffered = true;
+    }
+  }
+  if (buffered) {
+    for (size_t i = firstSoft; i < items.size(); ++i)
+      if (!items[i].soft)
+        drawItem(items[i], 1.0f);
+  } else {
+    for (size_t i = (wantSoft ? firstSoft : 0); i < items.size(); ++i)
+      drawItem(items[i], 1.0f);
+    if (softArea > 0.0) {
+      ++softLayersSkipped;
+      softSkippedArea += softArea;
+    }
+  }
   m_renderer->flush();
 
   if (debug) {
@@ -877,8 +904,8 @@ void WorldPainter::renderParticles(WorldRenderData& renderData, Particle::Layer 
     m_particleStatQuadArea[layerIndex] += frameQuadArea;
     m_particleStatSoftArea[layerIndex] += frameSoftArea;
     m_particleStatSoftQuads += softQuadsBuffered;
-    m_particleStatSoftRuns += softRunsBuffered;
-    m_particleStatSkippedRuns += softRunsSkipped;
+    m_particleStatSoftRuns += softPasses;
+    m_particleStatSkippedRuns += softLayersSkipped;
     m_particleStatSkippedArea += softSkippedArea / screenArea;
     m_particleStatBufferedArea += softBufferedArea / screenArea;
   }
@@ -891,7 +918,7 @@ void WorldPainter::finishParticleStats() {
   Logger::info("Particle stats (average per frame over 300 frames): back: {:.1f} ({:.1f} textured, {:.2f} screens, {:.2f} soft), "
                "middle: {:.1f} ({:.1f} textured, {:.2f} screens, {:.2f} soft), front: {:.1f} ({:.1f} textured, {:.2f} screens, {:.2f} soft); "
                "quads: {:.1f} big, {:.2f}/{:.2f}/{:.2f} screens; "
-               "soft passes {:.2f}/frame ({} runs, {:.1f} large colour quads), {:.2f} screens buffered, {} small runs kept full resolution ({:.2f} screens)",
+               "soft passes {:.2f}/frame ({} total, {:.1f} large colour quads), {:.2f} screens buffered, {} layers kept full resolution ({:.2f} screens)",
       m_particleStatCount[0] / frames, m_particleStatTextured[0] / frames, m_particleStatArea[0] / frames, m_particleStatSoftArea[0] / frames,
       m_particleStatCount[1] / frames, m_particleStatTextured[1] / frames, m_particleStatArea[1] / frames, m_particleStatSoftArea[1] / frames,
       m_particleStatCount[2] / frames, m_particleStatTextured[2] / frames, m_particleStatArea[2] / frames, m_particleStatSoftArea[2] / frames,

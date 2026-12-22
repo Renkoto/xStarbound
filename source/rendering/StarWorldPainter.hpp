@@ -121,7 +121,9 @@ private:
   float m_preloadTextureChance;
 
   // Soft particle pass: large soft images (fog, dust, glows) are drawn into a small frame buffer and
-  // blended over the world in one pass, which cuts their fill cost. Set softParticles to false to disable.
+  // blended over the world in one pass per particle layer, which cuts their fill cost.
+  // softParticlesMinScreens skips the pass when the layer has less soft area than that.
+  // Set softParticles to false to disable.
   bool m_softParticlesAllowed = false;
   int m_softParticleDiv = 2;
   float m_softParticleMinScreens = 0.5f;
