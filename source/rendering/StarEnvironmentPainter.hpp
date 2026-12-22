@@ -45,6 +45,7 @@ public:
 
   // Crop parallax quads to the non-transparent part of their images (same picture, less fill).
   void setParallaxTrim(bool trim);
+  void setParallaxOpaqueReplace(bool enabled);
   void setDebugStats(bool enabled);
   // Largest per-texel colour step (0-255) a debris image may have to be drawn into the reduced-resolution
   // debris buffer; images with harder edges are drawn at full resolution instead.
@@ -126,16 +127,19 @@ private:
 
   double m_timer;
   bool m_parallaxTrim = true;
+  bool m_parallaxOpaqueReplace = true;
   struct ParallaxPendingQuad {
     TexturePtr texture;
     RectF screen;
     RectF uv;
     Vec4B color;
     float lightMapMultiplier;
+    bool opaqueCandidate = false;
   };
   struct ParallaxPendingLayer {
     List<ParallaxPendingQuad> quads;
     List<ParallaxPendingQuad> visible;
+    List<ParallaxPendingQuad> replace; // Fully opaque pieces of visible quads, drawn without blending.
     List<RectI> opaque; // Screen rects (xMin..xMax, yMin..yMax, exclusive) that are fully opaque.
     String timerName;
   };
