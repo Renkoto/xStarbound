@@ -383,7 +383,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
     else
       pieces.append(RectI(0, 0, (int)camScreen[0], (int)camScreen[1]));
 
-    constexpr size_t MaxSkyPieces = 256;
+    constexpr size_t MaxSkyPieces = 512;
     bool ok = true;
     List<RectI> visible = m_environmentPainter->visibleRectsOutsideOpaqueParallax(
         pieces, (int)camScreen[0], (int)camScreen[1], MaxSkyPieces, ok);
@@ -452,8 +452,10 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
     m_renderer->setEffectTexture("lightMap", Image::filled(Vec2U(1, 1), {255, 255, 255, 255}, PixelFormat::RGB24));
     m_renderer->setEffectTexture("tileLightMap", Image::filled(Vec2U(1, 1), {0, 0, 0, 0}, PixelFormat::RGBA32));
     m_renderer->setEffectParameter("hasTileLightMap", false);
+    m_renderer->setEffectParameter("lightMapEnabled", false);
     m_renderer->setEffectParameter("lightMapMultiplier", 1.0f);
   } else {
+    m_renderer->setEffectParameter("lightMapEnabled", true);
     if (!fancyLighting) {
       adjustLighting(renderData, lightMultiplier);
       m_renderer->setEffectTexture("lightMap", renderData.lightMap);
