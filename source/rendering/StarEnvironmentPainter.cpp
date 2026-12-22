@@ -340,6 +340,7 @@ void EnvironmentPainter::setParallaxTrim(bool trim) {
 void EnvironmentPainter::checkReloaded() {
   if (m_reloadTracker->pullTriggered()) {
     m_parallaxBounds.clear();
+    m_parallaxCells.clear();
     m_parallaxOpaque.clear();
     m_debrisCells.clear();
   }
@@ -493,6 +494,97 @@ Maybe<EnvironmentPainter::ParallaxBounds> EnvironmentPainter::parallaxBounds(Ass
     m_parallaxBounds.clear();
   m_parallaxBounds.set(path, bounds);
   return bounds;
+}
+
+EnvironmentPainter::ParallaxCells EnvironmentPainter::parallaxCells(AssetPath const& path, Vec2U textureSize) {
+  if (auto found = m_parallaxCells.ptr(path))
+    return *found;
+
+  ParallaxCells result;
+  auto image = Root::singleton().assets()->tryImage(path);
+  if (image && image->size() == textureSize
+      && (image->pixelFormat() == PixelFormat::RGBA32 || image->pixelFormat() == PixelFormat::BGRA32)) {
+    unsigned const cell = 16;
+    unsigned const margin = 2;
+    unsigned width = image->width(), height = image->height();
+    unsigned cols = (width + cell - 1) / cell, rows = (height + cell - 1) / cell;
+    List<uint8_t> used((size_t)cols * rows, 0);
+    uint8_t const* data = image->data();
+    for (unsigned y = 0; y < height; ++y) {
+      uint8_t const* row = data + (size_t)y * width * 4;
+      for (unsigned x = 0; x < width; ++x) {
+        if (row[x * 4 + 3] == 0)
+          continue;
+        // Mark the cell of this texel and any neighbour cell within the filtering margin.
+        unsigned cx0 = (x >= margin ? x - margin : 0) / cell, cx1 = std::min(width - 1, x + margin) / cell;
+        unsigned cy0 = (y >= margin ? y - margin : 0) / cell, cy1 = std::min(height - 1, y + margin) / cell;
+        for (unsigned cy = cy0; cy <= cy1; ++cy)
+          for (unsigned cx = cx0; cx <= cx1; ++cx)
+            used[(size_t)cy * cols + cx] = 1;
+      }
+    }
+
+    // Merge horizontal runs, then runs with identical extents on consecutive rows.
+    struct Run { unsigned x0, x1, y0, y1; };
+    List<Run> open, finished;
+    for (unsigned cy = 0; cy < rows; ++cy) {
+      List<Run> current;
+      for (unsigned cx = 0; cx < cols;) {
+        if (!used[(size_t)cy * cols + cx]) { ++cx; continue; }
+        unsigned start = cx;
+        while (cx < cols && used[(size_t)cy * cols + cx]) ++cx;
+        current.append({start, cx, cy, cy + 1});
+      }
+      List<Run> nextOpen;
+      for (auto const& run : current) {
+        bool merged = false;
+        for (auto& o : open) {
+          if (o.x0 == run.x0 && o.x1 == run.x1 && o.y1 == cy) {
+            o.y1 = cy + 1;
+            nextOpen.append(o);
+            o.x0 = o.x1 = 0; // consumed
+            merged = true;
+            break;
+          }
+        }
+        if (!merged)
+          nextOpen.append(run);
+      }
+      for (auto const& o : open)
+        if (o.x1 != 0)
+          finished.append(o);
+      open = std::move(nextOpen);
+    }
+    for (auto const& o : open)
+      finished.append(o);
+
+    // Only split when the pieces are few and skip a good part of the image bounds. More quads or
+    // mostly full images cost more than they save.
+    if (finished.size() > 1 && finished.size() <= 64) {
+      uint64_t cellArea = 0;
+      unsigned bx0 = cols, bx1 = 0, by0 = rows, by1 = 0;
+      for (auto const& run : finished) {
+        cellArea += (uint64_t)(run.x1 - run.x0) * (uint64_t)(run.y1 - run.y0);
+        bx0 = std::min(bx0, run.x0);
+        bx1 = std::max(bx1, run.x1);
+        by0 = std::min(by0, run.y0);
+        by1 = std::max(by1, run.y1);
+      }
+      uint64_t boundsArea = (uint64_t)(bx1 - bx0) * (uint64_t)(by1 - by0);
+      if (boundsArea > 0 && cellArea * 4 <= boundsArea * 3) {
+        auto rects = make_shared<List<RectF>>();
+        for (auto const& run : finished)
+          rects->append(RectF(Vec2F(run.x0 * cell, run.y0 * cell),
+              Vec2F(std::min(width, run.x1 * cell), std::min(height, run.y1 * cell))));
+        result = rects;
+      }
+    }
+  }
+
+  if (m_parallaxCells.size() > 1024)
+    m_parallaxCells.clear();
+  m_parallaxCells.set(path, result);
+  return result;
 }
 
 Maybe<EnvironmentPainter::ParallaxOpaque> EnvironmentPainter::parallaxOpaque(AssetPath const& path, Vec2U textureSize) {
@@ -1146,33 +1238,54 @@ void EnvironmentPainter::planParallaxLayers(
               }
             }
             PendingQuad quad{texture, drawRect, quadSub, drawColor, lightMapMultiplier};
-            if (visibleScreenRects) {
-              // Tiles are drawn on top of every parallax layer, so only keep the parts of the quad that are
-              // not covered by an opaque tile.
-              int qx0 = std::max(0, (int)std::ceil(drawRect.xMin() - 0.5f));
-              int qx1 = std::min((int)screenSize[0], (int)std::ceil(drawRect.xMax() - 0.5f));
-              int qy0 = std::max(0, (int)std::ceil(drawRect.yMin() - 0.5f));
-              int qy1 = std::min((int)screenSize[1], (int)std::ceil(drawRect.yMax() - 0.5f));
-              if (qx1 <= qx0 || qy1 <= qy0)
-                continue;
-              double invPixelRatio = 1.0 / (double)pixelRatio;
-              for (RectI const& vis : *visibleScreenRects) {
-                int rx0 = std::max(qx0, vis.xMin()), rx1 = std::min(qx1, vis.xMax());
-                int ry0 = std::max(qy0, vis.yMin()), ry1 = std::min(qy1, vis.yMax());
-                if (rx1 <= rx0 || ry1 <= ry0)
+            auto appendQuadParts = [&](PendingQuad const& part) {
+              if (visibleScreenRects) {
+                // Tiles are drawn on top of every parallax layer, so only keep the parts of the quad that are
+                // not covered by an opaque tile.
+                int qx0 = std::max(0, (int)std::ceil(part.screen.xMin() - 0.5f));
+                int qx1 = std::min((int)screenSize[0], (int)std::ceil(part.screen.xMax() - 0.5f));
+                int qy0 = std::max(0, (int)std::ceil(part.screen.yMin() - 0.5f));
+                int qy1 = std::min((int)screenSize[1], (int)std::ceil(part.screen.yMax() - 0.5f));
+                if (qx1 <= qx0 || qy1 <= qy0)
+                  return;
+                double invPixelRatio = 1.0 / (double)pixelRatio;
+                for (RectI const& vis : *visibleScreenRects) {
+                  int rx0 = std::max(qx0, vis.xMin()), rx1 = std::min(qx1, vis.xMax());
+                  int ry0 = std::max(qy0, vis.yMin()), ry1 = std::min(qy1, vis.yMax());
+                  if (rx1 <= rx0 || ry1 <= ry0)
+                    continue;
+                  double u0 = (double)part.uv.min()[0] + ((double)rx0 - (double)part.screen.min()[0]) * invPixelRatio;
+                  double u1 = (double)part.uv.min()[0] + ((double)rx1 - (double)part.screen.min()[0]) * invPixelRatio;
+                  double v0 = (double)part.uv.min()[1] + ((double)ry0 - (double)part.screen.min()[1]) * invPixelRatio;
+                  double v1 = (double)part.uv.min()[1] + ((double)ry1 - (double)part.screen.min()[1]) * invPixelRatio;
+                  pendingLayer.quads.append(PendingQuad{part.texture,
+                      RectF((float)rx0, (float)ry0, (float)rx1, (float)ry1),
+                      RectF(Vec2F((float)u0, (float)v0), Vec2F((float)u1, (float)v1)),
+                      part.color,
+                      part.lightMapMultiplier});
+                }
+              } else {
+                pendingLayer.quads.append(part);
+              }
+            };
+            ParallaxCells cells;
+            if (m_parallaxTrim)
+              cells = parallaxCells(withDirectives, texture->size());
+            if (cells) {
+              // Draw only the parts of the image that have something in them (same picture, less fill).
+              for (RectF const& cellRect : *cells) {
+                Vec2F cmin = cellRect.min().piecewiseMax(quad.uv.min());
+                Vec2F cmax = cellRect.max().piecewiseMin(quad.uv.max());
+                if (cmax[0] <= cmin[0] || cmax[1] <= cmin[1])
                   continue;
-                double u0 = (double)quad.uv.min()[0] + ((double)rx0 - (double)quad.screen.min()[0]) * invPixelRatio;
-                double u1 = (double)quad.uv.min()[0] + ((double)rx1 - (double)quad.screen.min()[0]) * invPixelRatio;
-                double v0 = (double)quad.uv.min()[1] + ((double)ry0 - (double)quad.screen.min()[1]) * invPixelRatio;
-                double v1 = (double)quad.uv.min()[1] + ((double)ry1 - (double)quad.screen.min()[1]) * invPixelRatio;
-                pendingLayer.quads.append(PendingQuad{quad.texture,
-                    RectF((float)rx0, (float)ry0, (float)rx1, (float)ry1),
-                    RectF(Vec2F((float)u0, (float)v0), Vec2F((float)u1, (float)v1)),
+                appendQuadParts(PendingQuad{quad.texture,
+                    RectF::withSize(quad.screen.min() + (cmin - quad.uv.min()) * pixelRatio, (cmax - cmin) * pixelRatio),
+                    RectF(cmin, cmax),
                     quad.color,
                     quad.lightMapMultiplier});
               }
             } else {
-              pendingLayer.quads.append(std::move(quad));
+              appendQuadParts(quad);
             }
           }
         }

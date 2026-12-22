@@ -92,6 +92,10 @@ private:
   // coarse grid. Large debris images are mostly empty. Cached per image string.
   typedef shared_ptr<List<RectF> const> DebrisCells;
   DebrisCells debrisCells(String const& image, Vec2U textureSize);
+  // Rectangles (in texels) that cover every non-transparent part of a parallax image, using the same
+  // grid. Returns null when the image is opaque enough that one bounds-cropped quad is cheaper.
+  typedef shared_ptr<List<RectF> const> ParallaxCells;
+  ParallaxCells parallaxCells(AssetPath const& path, Vec2U textureSize);
   void checkReloaded();
 
   // Rectangles of fully opaque texels of a parallax image, each with a 1 texel margin for
@@ -145,6 +149,7 @@ private:
   float m_debrisEighthResMinRatio = 1.0f;
   HashMap<AssetPath, Maybe<ParallaxBounds>> m_parallaxBounds;
   HashMap<String, DebrisCells> m_debrisCells;
+  HashMap<AssetPath, ParallaxCells> m_parallaxCells;
   HashMap<AssetPath, Maybe<ParallaxOpaque>> m_parallaxOpaque;
   TrackerListenerPtr m_reloadTracker;
   PerlinF m_rayPerlin;
