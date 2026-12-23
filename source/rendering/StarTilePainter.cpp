@@ -5,6 +5,7 @@
 #include "StarLiquidsDatabase.hpp"
 #include "StarMaterialDatabase.hpp"
 #include "StarRoot.hpp"
+#include "StarLogging.hpp"
 #include "StarTileDrawer.hpp"
 #include "StarXXHash.hpp"
 
@@ -27,6 +28,7 @@ TilePainter::TilePainter(RendererPtr renderer) : TileDrawer() {
 
   for (auto const& liquid : root.liquidsDatabase()->allLiquidSettings()) {
     m_liquids.set(liquid->id, LiquidInfo{
+                                  liquid->name,
                                   m_renderer->createTexture(*assets->image(liquid->config.getString("texture")), TextureAddressing::Wrap),
                                   jsonToColor(liquid->config.get("color")).toRgba(),
                                   jsonToColor(liquid->config.get("bottomLightMix")).toRgbF(),
@@ -46,6 +48,7 @@ void TilePainter::flushCaches(String const& liquidDirectives) {
 
   for (auto const& liquid : root.liquidsDatabase()->allLiquidSettings()) {
     m_liquids.set(liquid->id, LiquidInfo{
+                                  liquid->name,
                                   m_renderer->createTexture(*assets->image(String(strf("{}?{}", liquid->config.getString("texture"), liquidDirectives))), TextureAddressing::Wrap),
                                   jsonToColor(liquid->config.get("color")).toRgba(),
                                   jsonToColor(liquid->config.get("bottomLightMix")).toRgbF(),
@@ -142,15 +145,45 @@ void TilePainter::renderLiquid(WorldCamera const& camera) {
   transformation.translate(camera.tileMinScreen());
 
   for (auto const& chunk : m_pendingLiquidChunks) {
-    for (auto const& p : *chunk)
+    if (!chunk)
+      continue;
+    for (auto const& p : chunk->buffers)
       m_renderer->renderBuffer(p.second, transformation);
+    if (m_debugStats) {
+      m_liquidStatQuads += chunk->quadCount;
+      m_liquidStatArea += chunk->areaPixels;
+      m_liquidStatWaterQuads += chunk->waterQuads;
+      m_liquidStatWaterArea += chunk->waterArea;
+      m_liquidStatOtherQuads += chunk->otherQuads;
+      m_liquidStatOtherArea += chunk->otherArea;
+    }
   }
 
   m_renderer->flush();
+
+  if (m_debugStats) {
+    double screenArea = (double)camera.screenSize()[0] * (double)camera.screenSize()[1];
+    if (++m_liquidStatFrames >= 300) {
+      Logger::info("Liquid stats (average per frame over 300 frames): {:.1f} quads ({:.1f} water, {:.1f} other), {:.2f} screens ({:.2f} water, {:.2f} other)",
+          m_liquidStatQuads / 300.0, m_liquidStatWaterQuads / 300.0, m_liquidStatOtherQuads / 300.0,
+          m_liquidStatArea / 300.0 / screenArea, m_liquidStatWaterArea / 300.0 / screenArea, m_liquidStatOtherArea / 300.0 / screenArea);
+      m_liquidStatFrames = 0;
+      m_liquidStatQuads = 0;
+      m_liquidStatArea = 0.0;
+      m_liquidStatWaterQuads = 0;
+      m_liquidStatWaterArea = 0.0;
+      m_liquidStatOtherQuads = 0;
+      m_liquidStatOtherArea = 0.0;
+    }
+  }
 }
 
 void TilePainter::renderForeground(WorldCamera const& camera) {
   renderTerrainChunks(camera, TerrainLayer::Foreground);
+}
+
+void TilePainter::setDebugStats(bool enabled) {
+  m_debugStats = enabled;
 }
 
 void TilePainter::cleanup() {
@@ -277,7 +310,32 @@ shared_ptr<TilePainter::LiquidChunk const> TilePainter::getLiquidChunk(WorldRend
     for (auto& p : liquidPrimitives) {
       auto rb = m_renderer->createRenderBuffer();
       rb->set(p.second);
-      chunk->set(p.first, std::move(rb));
+      chunk->buffers.set(p.first, std::move(rb));
+
+      bool water = (p.first < m_liquids.size()) && (m_liquids[p.first].name == "water");
+      for (auto const& prim : p.second) {
+        if (!prim.is<RenderQuad>())
+          continue;
+        auto const& q = prim.get<RenderQuad>();
+        double minX = q.a.screenCoordinate[0], maxX = q.a.screenCoordinate[0];
+        double minY = q.a.screenCoordinate[1], maxY = q.a.screenCoordinate[1];
+        for (auto const* v : {&q.b, &q.c, &q.d}) {
+          minX = std::min(minX, (double)v->screenCoordinate[0]);
+          maxX = std::max(maxX, (double)v->screenCoordinate[0]);
+          minY = std::min(minY, (double)v->screenCoordinate[1]);
+          maxY = std::max(maxY, (double)v->screenCoordinate[1]);
+        }
+        double areaPixels = (maxX - minX) * (maxY - minY) * (double)TilePixels * (double)TilePixels;
+        chunk->quadCount++;
+        chunk->areaPixels += areaPixels;
+        if (water) {
+          chunk->waterQuads++;
+          chunk->waterArea += areaPixels;
+        } else {
+          chunk->otherQuads++;
+          chunk->otherArea += areaPixels;
+        }
+      }
     }
 
     return chunk;

@@ -378,6 +378,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
 
   bool gpuTimersParallax = gpuTimers && configuration->get("gpuTimersParallax").optBool().value(false);
   m_environmentPainter->setDebugStats(configuration->get("gpuTimers").optBool().value(false));
+  m_tilePainter->setDebugStats(configuration->get("gpuTimers").optBool().value(false));
   m_environmentPainter->setDebrisSharpThreshold(configuration->get("debrisSharpThreshold").optInt().value(64));
   m_environmentPainter->setParallaxTrim(configuration->get("parallaxTrim").optBool().value(true));
   m_environmentPainter->clearParallaxPlan();

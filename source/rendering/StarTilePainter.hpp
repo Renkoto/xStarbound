@@ -58,6 +58,8 @@ public:
   void renderLiquid(WorldCamera const& camera);
   void renderForeground(WorldCamera const& camera);
 
+  void setDebugStats(bool enabled);
+
   // Screen rectangles not covered by an opaque tile, merged into as few rectangles as possible.
   // Returns false when the tile data does not help (no covered tile, too many pieces, ...).
   bool parallaxVisibleRects(WorldCamera const& camera, List<RectI>& out, bool* fullCover = nullptr) const;
@@ -75,10 +77,21 @@ private:
     Foreground };
 
   struct LiquidInfo {
+    String name;
     TexturePtr texture;
     Vec4B color;
     Vec3F bottomLightMix;
     float textureMovementFactor;
+  };
+
+  struct LiquidChunk {
+    HashMap<LiquidId, RenderBufferPtr> buffers;
+    size_t quadCount = 0;
+    double areaPixels = 0.0;
+    size_t waterQuads = 0;
+    double waterArea = 0.0;
+    size_t otherQuads = 0;
+    double otherArea = 0.0;
   };
 
   struct TerrainLayerBuffer {
@@ -93,7 +106,7 @@ private:
     // World tile positions whose cell is fully covered by an opaque foreground block or background wall.
     List<Vec2I> opaqueCells;
   };
-  typedef HashMap<LiquidId, RenderBufferPtr> LiquidChunk;
+
 
   typedef tuple<MaterialId, MaterialRenderPieceIndex, MaterialHue, bool> MaterialPieceTextureKey;
   typedef String AssetTextureKey;
@@ -128,6 +141,15 @@ private:
   float liquidDrawLevel(float liquidLevel) const;
 
   List<LiquidInfo> m_liquids;
+
+  bool m_debugStats = false;
+  size_t m_liquidStatFrames = 0;
+  size_t m_liquidStatQuads = 0;
+  double m_liquidStatArea = 0.0;
+  size_t m_liquidStatWaterQuads = 0;
+  double m_liquidStatWaterArea = 0.0;
+  size_t m_liquidStatOtherQuads = 0;
+  double m_liquidStatOtherArea = 0.0;
 
   RendererPtr m_renderer;
   TextureGroupPtr m_textureGroup;
