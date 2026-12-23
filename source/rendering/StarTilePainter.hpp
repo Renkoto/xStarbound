@@ -105,6 +105,12 @@ private:
     TerrainLayerBuffers layers;
     // World tile positions whose cell is fully covered by an opaque foreground block or background wall.
     List<Vec2I> opaqueCells;
+    size_t bgQuadCount = 0;
+    double bgAreaPixels = 0.0;
+    size_t mgQuadCount = 0;
+    double mgAreaPixels = 0.0;
+    size_t fgQuadCount = 0;
+    double fgAreaPixels = 0.0;
   };
 
 
@@ -152,6 +158,14 @@ private:
   double m_liquidStatWaterArea = 0.0;
   size_t m_liquidStatOtherQuads = 0;
   double m_liquidStatOtherArea = 0.0;
+
+  size_t m_tileStatFrames = 0;
+  size_t m_bgTileStatQuads = 0;
+  double m_bgTileStatArea = 0.0;
+  size_t m_mgTileStatQuads = 0;
+  double m_mgTileStatArea = 0.0;
+  size_t m_fgTileStatQuads = 0;
+  double m_fgTileStatArea = 0.0;
 
   RendererPtr m_renderer;
   TextureGroupPtr m_textureGroup;

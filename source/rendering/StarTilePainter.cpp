@@ -180,6 +180,20 @@ void TilePainter::renderLiquid(WorldCamera const& camera) {
 
 void TilePainter::renderForeground(WorldCamera const& camera) {
   renderTerrainChunks(camera, TerrainLayer::Foreground);
+
+  if (m_debugStats) {
+    double screenArea = (double)camera.screenSize()[0] * (double)camera.screenSize()[1];
+    if (++m_tileStatFrames >= 300) {
+      Logger::info("Tile stats (avg/frame, 300 frames): bg {:.1f} quads {:.2f} screens; mg {:.1f} quads {:.2f} screens; fg {:.1f} quads {:.2f} screens",
+          m_bgTileStatQuads / 300.0, m_bgTileStatArea / 300.0 / screenArea,
+          m_mgTileStatQuads / 300.0, m_mgTileStatArea / 300.0 / screenArea,
+          m_fgTileStatQuads / 300.0, m_fgTileStatArea / 300.0 / screenArea);
+      m_tileStatFrames = 0;
+      m_bgTileStatQuads = 0; m_bgTileStatArea = 0.0;
+      m_mgTileStatQuads = 0; m_mgTileStatArea = 0.0;
+      m_fgTileStatQuads = 0; m_fgTileStatArea = 0.0;
+    }
+  }
 }
 
 void TilePainter::setDebugStats(bool enabled) {
@@ -235,6 +249,22 @@ TilePainter::ChunkHash TilePainter::liquidChunkHash(WorldRenderData& renderData,
 
 void TilePainter::renderTerrainChunks(WorldCamera const& camera, TerrainLayer terrainLayer) {
   Map<QuadZLevel, List<TerrainLayerBuffer>> zOrderBuffers;
+  if (m_debugStats) {
+    size_t* qacc = nullptr;
+    double* aacc = nullptr;
+    if (terrainLayer == TerrainLayer::Background) { qacc = &m_bgTileStatQuads; aacc = &m_bgTileStatArea; }
+    else if (terrainLayer == TerrainLayer::Midground) { qacc = &m_mgTileStatQuads; aacc = &m_mgTileStatArea; }
+    else { qacc = &m_fgTileStatQuads; aacc = &m_fgTileStatArea; }
+    for (auto const& chunk : m_pendingTerrainChunks) {
+      size_t q = 0;
+      double a = 0.0;
+      if (terrainLayer == TerrainLayer::Background) { q = chunk->bgQuadCount; a = chunk->bgAreaPixels; }
+      else if (terrainLayer == TerrainLayer::Midground) { q = chunk->mgQuadCount; a = chunk->mgAreaPixels; }
+      else { q = chunk->fgQuadCount; a = chunk->fgAreaPixels; }
+      if (qacc) *qacc += q;
+      if (aacc) *aacc += a;
+    }
+  }
   for (auto const& chunk : m_pendingTerrainChunks) {
     for (auto const& pair : chunk->layers.value(terrainLayer))
       zOrderBuffers[pair.first].append(pair.second);
@@ -282,11 +312,42 @@ shared_ptr<TilePainter::TerrainChunk const> TilePainter::getTerrainChunk(WorldRe
 
     for (auto& layerPair : terrainPrimitives) {
       HashMap<QuadZLevel, bool> const* layerFlags = opaqueFlags.ptr(layerPair.first);
+      size_t* layerQuadCount = nullptr;
+      double* layerAreaPixels = nullptr;
+      if (layerPair.first == TerrainLayer::Background) {
+        layerQuadCount = &chunk->bgQuadCount;
+        layerAreaPixels = &chunk->bgAreaPixels;
+      } else if (layerPair.first == TerrainLayer::Midground) {
+        layerQuadCount = &chunk->mgQuadCount;
+        layerAreaPixels = &chunk->mgAreaPixels;
+      } else {
+        layerQuadCount = &chunk->fgQuadCount;
+        layerAreaPixels = &chunk->fgAreaPixels;
+      }
       for (auto& zLevelPair : layerPair.second) {
         auto rb = m_renderer->createRenderBuffer();
         rb->set(zLevelPair.second);
         bool opaque = layerFlags ? layerFlags->value(zLevelPair.first) : false;
         chunk->layers[layerPair.first][zLevelPair.first] = TerrainLayerBuffer{std::move(rb), opaque};
+
+        if (layerQuadCount && layerAreaPixels) {
+          for (auto const& prim : zLevelPair.second) {
+            if (!prim.is<RenderQuad>())
+              continue;
+            auto const& q = prim.get<RenderQuad>();
+            double minX = q.a.screenCoordinate[0], maxX = q.a.screenCoordinate[0];
+            double minY = q.a.screenCoordinate[1], maxY = q.a.screenCoordinate[1];
+            for (auto const* v : {&q.b, &q.c, &q.d}) {
+              minX = std::min(minX, (double)v->screenCoordinate[0]);
+              maxX = std::max(maxX, (double)v->screenCoordinate[0]);
+              minY = std::min(minY, (double)v->screenCoordinate[1]);
+              maxY = std::max(maxY, (double)v->screenCoordinate[1]);
+            }
+            double areaPixels = (maxX - minX) * (maxY - minY) * (double)TilePixels * (double)TilePixels;
+            (*layerQuadCount)++;
+            (*layerAreaPixels) += areaPixels;
+          }
+        }
       }
     }
 
