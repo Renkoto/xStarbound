@@ -137,6 +137,8 @@ private:
   // partially transparent texel can be sampled at its edges.
   bool pieceQuadOpaque(MaterialRenderPieceConstPtr const& piece, RectF const& texCoords);
   void produceLiquidPrimitives(HashMap<LiquidId, List<RenderPrimitive>>& primitives, Vec2I const& pos, WorldRenderData const& renderData, String const& renderDirectives = "");
+  // Merge adjacent liquid quads of the same liquid into maximal rectangles to reduce primitive/draw-call count.
+  List<RenderPrimitive> mergeLiquidQuads(List<RenderPrimitive> const& primitives);
 
   float liquidDrawLevel(float liquidLevel) const;
 

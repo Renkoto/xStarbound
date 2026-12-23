@@ -305,6 +305,13 @@ shared_ptr<TilePainter::LiquidChunk const> TilePainter::getLiquidChunk(WorldRend
         this->produceLiquidPrimitives(liquidPrimitives, {x, y}, renderData);
     }
 
+    // Merge adjacent quads of the same liquid into maximal rectangles to cut
+    // the per-frame primitive/draw-call count.  Visual output is unchanged
+    // because every merged rectangle is the exact union of its source quads
+    // and the liquid texture is wrap-addressed with UVs = world * TilePixels.
+    for (auto& p : liquidPrimitives)
+      p.second = this->mergeLiquidQuads(p.second);
+
     auto chunk = make_shared<LiquidChunk>();
 
     for (auto& p : liquidPrimitives) {
@@ -688,6 +695,112 @@ bool TilePainter::parallaxVisibleRects(WorldCamera const& camera, List<RectI>& o
       out.append(RectI(ix0, iy0, ix1, iy1));
   }
   return true;
+}
+
+List<RenderPrimitive> TilePainter::mergeLiquidQuads(List<RenderPrimitive> const& primitives) {
+  struct Q {
+    float minX = 0, minY = 0, maxX = 0, maxY = 0;
+    TexturePtr tex;
+    Vec4B color = Vec4B::filled(255);
+    float param1 = 1.0f;
+  };
+
+  List<Q> rects;
+  List<RenderPrimitive> kept;
+  for (auto const& prim : primitives) {
+    if (!prim.is<RenderQuad>()) {
+      kept.append(prim);
+      continue;
+    }
+    auto const& q = prim.get<RenderQuad>();
+    Q r;
+    r.minX = r.maxX = q.a.screenCoordinate[0];
+    r.minY = r.maxY = q.a.screenCoordinate[1];
+    for (auto const* v : {&q.b, &q.c, &q.d}) {
+      r.minX = std::min(r.minX, v->screenCoordinate[0]);
+      r.maxX = std::max(r.maxX, v->screenCoordinate[0]);
+      r.minY = std::min(r.minY, v->screenCoordinate[1]);
+      r.maxY = std::max(r.maxY, v->screenCoordinate[1]);
+    }
+    r.tex = q.texture;
+    r.color = q.a.color;
+    r.param1 = q.a.param1;
+    rects.append(r);
+  }
+
+  auto roundMerge = [&rects](bool horizontal) -> bool {
+    bool changed = false;
+    List<Q> out;
+    List<char> used(rects.size(), 0);
+    for (size_t i = 0; i < rects.size(); ++i) {
+      if (used[i])
+        continue;
+      bool did = false;
+      for (size_t j = i + 1; j < rects.size(); ++j) {
+        if (used[j])
+          continue;
+        bool ok = false;
+        if (rects[i].tex != rects[j].tex)
+          continue;
+        if (rects[i].color != rects[j].color)
+          continue;
+        if (horizontal) {
+          if (rects[i].minY == rects[j].minY && rects[i].maxY == rects[j].maxY) {
+            if (rects[i].maxX == rects[j].minX || rects[j].maxX == rects[i].minX)
+              ok = true;
+          }
+        } else {
+          if (rects[i].minX == rects[j].minX && rects[i].maxX == rects[j].maxX) {
+            if (rects[i].maxY == rects[j].minY || rects[j].maxY == rects[i].minY)
+              ok = true;
+          }
+        }
+        if (ok) {
+          Q m;
+          m.minX = std::min(rects[i].minX, rects[j].minX);
+          m.minY = std::min(rects[i].minY, rects[j].minY);
+          m.maxX = std::max(rects[i].maxX, rects[j].maxX);
+          m.maxY = std::max(rects[i].maxY, rects[j].maxY);
+          m.tex = rects[i].tex;
+          m.color = rects[i].color;
+          m.param1 = rects[i].param1;
+          out.append(m);
+          used[i] = used[j] = 1;
+          did = true;
+          changed = true;
+          break;
+        }
+      }
+      if (!did) {
+        out.append(rects[i]);
+        used[i] = 1;
+      }
+    }
+    rects = std::move(out);
+    return changed;
+  };
+
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    changed |= roundMerge(true);
+    changed |= roundMerge(false);
+  }
+
+  List<RenderPrimitive> result;
+  for (auto const& r : rects) {
+    float tp = (float)TilePixels;
+    RenderQuad rq;
+    rq.texture = r.tex;
+    rq.a = RenderVertex{Vec2F(r.minX, r.minY), Vec2F(r.minX * tp, r.minY * tp), r.color, r.param1};
+    rq.b = RenderVertex{Vec2F(r.maxX, r.minY), Vec2F(r.maxX * tp, r.minY * tp), r.color, r.param1};
+    rq.c = RenderVertex{Vec2F(r.maxX, r.maxY), Vec2F(r.maxX * tp, r.maxY * tp), r.color, r.param1};
+    rq.d = RenderVertex{Vec2F(r.minX, r.maxY), Vec2F(r.minX * tp, r.maxY * tp), r.color, r.param1};
+    result.emplace_back(std::in_place_type_t<RenderQuad>(), rq);
+  }
+  for (auto const& p : kept)
+    result.append(p);
+  return result;
 }
 
 void TilePainter::produceLiquidPrimitives(HashMap<LiquidId, List<RenderPrimitive>>& primitives, Vec2I const& pos, WorldRenderData const& renderData, String const& renderDirectives) {
