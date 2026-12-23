@@ -85,6 +85,7 @@ private:
   };
 
   struct LiquidChunk {
+    RectI tileRect;
     HashMap<LiquidId, RenderBufferPtr> buffers;
     size_t quadCount = 0;
     double areaPixels = 0.0;
@@ -102,6 +103,7 @@ private:
   typedef HashMap<TerrainLayer, HashMap<QuadZLevel, TerrainLayerBuffer>> TerrainLayerBuffers;
 
   struct TerrainChunk {
+    RectI tileRect;
     TerrainLayerBuffers layers;
     // World tile positions whose cell is fully covered by an opaque foreground block or background wall.
     List<Vec2I> opaqueCells;

@@ -144,8 +144,9 @@ void TilePainter::renderLiquid(WorldCamera const& camera) {
   transformation.scale(TilePixels * camera.pixelRatio());
   transformation.translate(camera.tileMinScreen());
 
+  RectI visibleTiles = camera.worldTileRect();
   for (auto const& chunk : m_pendingLiquidChunks) {
-    if (!chunk)
+    if (!chunk || !chunk->tileRect.intersects(visibleTiles, false))
       continue;
     for (auto const& p : chunk->buffers)
       m_renderer->renderBuffer(p.second, transformation);
@@ -162,11 +163,14 @@ void TilePainter::renderLiquid(WorldCamera const& camera) {
   m_renderer->flush();
 
   if (m_debugStats) {
+    double pixelRatio = (double)camera.pixelRatio();
     double screenArea = (double)camera.screenSize()[0] * (double)camera.screenSize()[1];
     if (++m_liquidStatFrames >= 300) {
       Logger::info("Liquid stats (average per frame over 300 frames): {:.1f} quads ({:.1f} water, {:.1f} other), {:.2f} screens ({:.2f} water, {:.2f} other)",
           m_liquidStatQuads / 300.0, m_liquidStatWaterQuads / 300.0, m_liquidStatOtherQuads / 300.0,
-          m_liquidStatArea / 300.0 / screenArea, m_liquidStatWaterArea / 300.0 / screenArea, m_liquidStatOtherArea / 300.0 / screenArea);
+          m_liquidStatArea / 300.0 * pixelRatio * pixelRatio / screenArea,
+          m_liquidStatWaterArea / 300.0 * pixelRatio * pixelRatio / screenArea,
+          m_liquidStatOtherArea / 300.0 * pixelRatio * pixelRatio / screenArea);
       m_liquidStatFrames = 0;
       m_liquidStatQuads = 0;
       m_liquidStatArea = 0.0;
@@ -182,12 +186,13 @@ void TilePainter::renderForeground(WorldCamera const& camera) {
   renderTerrainChunks(camera, TerrainLayer::Foreground);
 
   if (m_debugStats) {
+    double pixelRatio = (double)camera.pixelRatio();
     double screenArea = (double)camera.screenSize()[0] * (double)camera.screenSize()[1];
     if (++m_tileStatFrames >= 300) {
       Logger::info("Tile stats (avg/frame, 300 frames): bg {:.1f} quads {:.2f} screens; mg {:.1f} quads {:.2f} screens; fg {:.1f} quads {:.2f} screens",
-          m_bgTileStatQuads / 300.0, m_bgTileStatArea / 300.0 / screenArea,
-          m_mgTileStatQuads / 300.0, m_mgTileStatArea / 300.0 / screenArea,
-          m_fgTileStatQuads / 300.0, m_fgTileStatArea / 300.0 / screenArea);
+          m_bgTileStatQuads / 300.0, m_bgTileStatArea / 300.0 * pixelRatio * pixelRatio / screenArea,
+          m_mgTileStatQuads / 300.0, m_mgTileStatArea / 300.0 * pixelRatio * pixelRatio / screenArea,
+          m_fgTileStatQuads / 300.0, m_fgTileStatArea / 300.0 * pixelRatio * pixelRatio / screenArea);
       m_tileStatFrames = 0;
       m_bgTileStatQuads = 0; m_bgTileStatArea = 0.0;
       m_mgTileStatQuads = 0; m_mgTileStatArea = 0.0;
@@ -249,6 +254,7 @@ TilePainter::ChunkHash TilePainter::liquidChunkHash(WorldRenderData& renderData,
 
 void TilePainter::renderTerrainChunks(WorldCamera const& camera, TerrainLayer terrainLayer) {
   Map<QuadZLevel, List<TerrainLayerBuffer>> zOrderBuffers;
+  RectI visibleTiles = camera.worldTileRect();
   if (m_debugStats) {
     size_t* qacc = nullptr;
     double* aacc = nullptr;
@@ -256,6 +262,8 @@ void TilePainter::renderTerrainChunks(WorldCamera const& camera, TerrainLayer te
     else if (terrainLayer == TerrainLayer::Midground) { qacc = &m_mgTileStatQuads; aacc = &m_mgTileStatArea; }
     else { qacc = &m_fgTileStatQuads; aacc = &m_fgTileStatArea; }
     for (auto const& chunk : m_pendingTerrainChunks) {
+      if (!chunk->tileRect.intersects(visibleTiles, false))
+        continue;
       size_t q = 0;
       double a = 0.0;
       if (terrainLayer == TerrainLayer::Background) { q = chunk->bgQuadCount; a = chunk->bgAreaPixels; }
@@ -266,6 +274,8 @@ void TilePainter::renderTerrainChunks(WorldCamera const& camera, TerrainLayer te
     }
   }
   for (auto const& chunk : m_pendingTerrainChunks) {
+    if (!chunk->tileRect.intersects(visibleTiles, false))
+      continue;
     for (auto const& pair : chunk->layers.value(terrainLayer))
       zOrderBuffers[pair.first].append(pair.second);
   }
@@ -297,6 +307,7 @@ shared_ptr<TilePainter::TerrainChunk const> TilePainter::getTerrainChunk(WorldRe
 
     RectI tileRange = RectI::withSize(chunkIndex * RenderChunkSize, Vec2I::filled(RenderChunkSize));
     auto chunk = make_shared<TerrainChunk>();
+    chunk->tileRect = tileRange;
     for (int x = tileRange.xMin(); x < tileRange.xMax(); ++x) {
       for (int y = tileRange.yMin(); y < tileRange.yMax(); ++y) {
         bool foregroundOpaque = false;
@@ -374,6 +385,7 @@ shared_ptr<TilePainter::LiquidChunk const> TilePainter::getLiquidChunk(WorldRend
       p.second = this->mergeLiquidQuads(p.second);
 
     auto chunk = make_shared<LiquidChunk>();
+    chunk->tileRect = tileRange;
 
     for (auto& p : liquidPrimitives) {
       auto rb = m_renderer->createRenderBuffer();
