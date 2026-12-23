@@ -947,9 +947,9 @@ void ClientApplication::changeState(MainAppState newState, bool shiftHeld) {
       if (shiftHeld) {
         GameObjectRegistry::cleanUpRegistry();
         m_root->reload(true);
+        Logger::warn("[xSB] ClientApplication: Shift key held at startup; disabling all asset sources / mods and loading only 'base' and 'xSBassets'");
       }
       m_cinematicOverlay->load(m_root->assets()->json("/cinematics/splash.cinematic"));
-      Logger::warn("[xSB] ClientApplication: Shift key held at startup; disabling all asset sources / mods and loading only 'base' and 'xSBassets'");
     } catch (std::exception const& e) {
       if (shiftHeld) throw;
       else {
