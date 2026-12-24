@@ -77,6 +77,11 @@ private:
   RendererPtr m_renderer;
 
   EnabledLayers m_enabledLayers;
+  // Frame counter for the layerProfile measurement mode.
+  size_t m_layerProfileFrame = 0;
+
+  // Turns one group of render layers off at a time and logs each change.
+  void applyLayerProfile(EnabledLayers& el);
 
   bool m_fullbrightOverride;
 

@@ -159,8 +159,33 @@ JsonObject WorldPainter::tileRenderDirectives() const {
   };
 }
 
+void WorldPainter::applyLayerProfile(EnabledLayers& el) {
+  static char const* const Phases[] = {"all", "no backgroundTiles", "no foregroundTiles", "no parallax", "no sky", "no entities", "no world"};
+  constexpr size_t PhaseCount = sizeof(Phases) / sizeof(Phases[0]);
+  constexpr size_t PhaseFrames = 600;
+  size_t phase = (m_layerProfileFrame / PhaseFrames) % PhaseCount;
+  if (m_layerProfileFrame++ % PhaseFrames == 0)
+    Logger::info("Layer profile: {}", Phases[phase]);
+
+  bool noWorld = phase == 6;
+  if (phase == 1 || noWorld)
+    el.backgroundTiles = false;
+  if (phase == 2 || noWorld)
+    el.midgroundTiles = el.foregroundTiles = false;
+  if (phase == 3 || noWorld)
+    el.parallax = false;
+  if (phase == 4 || noWorld)
+    el.stars = el.debrisFields = el.backOrbiters = el.planetHorizon = el.sky = el.frontOrbiters = false;
+  if (phase == 5 || noWorld)
+    el.entities = el.particles = el.liquids = el.backgroundOverlays = el.overlays = el.nametags = el.bars = false;
+}
+
 void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWaiter, Maybe<Vec3F> const& lightMultiplier, Array<Vec3F, 6> const& shaderParameters, function<void(RenderStage)> stageCallback) {
-  auto& el = m_enabledLayers;
+  EnabledLayers el = m_enabledLayers;
+  if (Root::singleton().configuration()->get("layerProfile").optBool().value(false))
+    applyLayerProfile(el);
+  else
+    m_layerProfileFrame = 0;
 
   m_camera.setScreenSize(m_renderer->screenSize());
   m_camera.setTargetPixelRatio(clamp(Root::singleton().configuration()->get("zoomLevel").toFloat(), 0.25f, 100.0f));
