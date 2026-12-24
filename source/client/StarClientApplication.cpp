@@ -812,7 +812,8 @@ void ClientApplication::renderReload() {
   // Used to draw the space debris and large soft particles at reduced resolution. If these fail to
   // load, the debris and particles simply fall back to drawing at full resolution.
   for (auto const& name : {"debris_eighth", "debris_eighth_composite", "debris_quarter", "debris_quarter_composite", "debris", "debris_composite",
-           "world_particles_half", "world_particles_quarter", "particles_half_composite", "particles_quarter_composite", "world_rays"}) {
+           "world_particles_half", "world_particles_quarter", "particles_half_composite", "particles_quarter_composite", "world_rays",
+           "world_tile_cache", "tile_cache_composite"}) {
     try {
       loadEffectConfig(name);
     } catch (StarException const& e) {

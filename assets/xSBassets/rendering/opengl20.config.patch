@@ -24,6 +24,14 @@
       "textureAddressing" : "clamp",
       "textureFiltering" : "linear"
     },
+    "tileCache" : {
+      "sizeMode" : "screen",
+      "format" : "RGBA8",
+      "clear" : false,
+      "clearColor" : [0.0, 0.0, 0.0, 0.0],
+      "textureAddressing" : "clamp",
+      "textureFiltering" : "nearest"
+    },
     "particlesHalf" : {
       "sizeMode" : "screen",
       "sizeDiv" : 2,

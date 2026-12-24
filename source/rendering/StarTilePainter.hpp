@@ -66,6 +66,9 @@ public:
   void setOpaqueSplit(bool split);
   // Crop terrain tile quads to their non-transparent texels (default true). Toggling clears cached terrain chunks.
   void setTileTrim(bool trim);
+  // Draw the background tiles once into an offscreen buffer and reuse it while the camera and the
+  // visible chunks stay the same. Only valid with classic lighting and no colour adjustments.
+  void setBackgroundCache(bool enabled);
   // Skip drawing background walls in fully dark cells (default true).
   void setDarkTrim(bool trim);
 
@@ -164,6 +167,8 @@ private:
     HashMap<QuadZLevel, List<TerrainLayerBuffer>> backgroundExtraLayers;
     // World tile positions whose cell is fully covered by an opaque foreground block or background wall.
     List<Vec2I> opaqueCells;
+    // Some background quad has fullbright texels, which must not be lit by the cache composite.
+    bool fullbrightBackground = false;
     // Background part breakdown, filled only while gpuTimers statistics are on.
     List<pair<String, BackgroundPieceStat>> bgPieceStats;
     size_t bgQuadCount = 0;
@@ -191,6 +196,8 @@ private:
   static ChunkHash liquidChunkHash(WorldRenderData& renderData, Vec2I chunkIndex);
 
   void renderTerrainChunks(WorldCamera const& camera, TerrainLayer terrainLayer, WorldRenderData const* darkSource = nullptr);
+  // Draws the background from the cache buffer, rebuilding it if needed. False if it must be drawn directly.
+  bool renderCachedBackground(WorldCamera const& camera, RectI const& visibleTiles, Mat3F const& transformation);
   // True when every visible cell of the block is dark and has a fully opaque background wall, so it
   // can be replaced by an opaque black cell.
   bool isBackgroundBlockDark(BackgroundBlock const& block, RectI const& visibleTiles, WorldRenderData const& renderData) const;
@@ -232,6 +239,20 @@ private:
   bool m_debugStats = false;
   bool m_opaqueSplit = true;
   bool m_tileTrim = true;
+  bool m_backgroundCache = false;
+  bool m_buildingFullbrightBackground = false;
+  // Camera and chunks the cache buffer was drawn for (or seen in the previous frame).
+  struct BackgroundCacheKey {
+    Vec2F origin;
+    float scale = 0.0f;
+    Vec2U screenSize;
+    List<shared_ptr<TerrainChunk const>> chunks;
+
+    bool matches(BackgroundCacheKey const& other) const;
+  };
+  BackgroundCacheKey m_backgroundCacheKey;
+  bool m_backgroundCacheValid = false;
+  bool m_backgroundCacheLogged = false;
   bool m_darkTrim = true;
   size_t m_liquidStatFrames = 0;
   size_t m_liquidStatQuads = 0;

@@ -45,6 +45,8 @@ void TilePainter::flushCaches(String const& liquidDirectives) {
   m_opaqueQuads.clear();
   m_fullbrightPieces.clear();
   m_pieceQuadMasks.clear();
+  m_backgroundCacheKey = BackgroundCacheKey();
+  m_backgroundCacheValid = false;
 
   auto& root = Root::singleton();
   auto assets = root.assets();
@@ -259,6 +261,99 @@ void TilePainter::setTileTrim(bool trim) {
   m_terrainChunkCache.clear();
 }
 
+void TilePainter::setBackgroundCache(bool enabled) {
+  if (!enabled) {
+    m_backgroundCacheKey = BackgroundCacheKey();
+    m_backgroundCacheValid = false;
+  }
+  m_backgroundCache = enabled;
+}
+
+bool TilePainter::BackgroundCacheKey::matches(BackgroundCacheKey const& other) const {
+  // A hundredth of a pixel of camera drift does not change which texels nearest sampling picks.
+  return abs(origin[0] - other.origin[0]) < 0.01f && abs(origin[1] - other.origin[1]) < 0.01f
+      && scale == other.scale && screenSize == other.screenSize && chunks == other.chunks;
+}
+
+bool TilePainter::renderCachedBackground(WorldCamera const& camera, RectI const& visibleTiles, Mat3F const& transformation) {
+  BackgroundCacheKey key;
+  key.scale = TilePixels * camera.pixelRatio();
+  key.origin = camera.tileMinScreen() - Vec2F(camera.worldTileRect().min()) * key.scale;
+  key.screenSize = camera.screenSize();
+  for (auto const& chunk : m_pendingTerrainChunks) {
+    if (!chunk->tileRect.intersects(visibleTiles, false))
+      continue;
+    if (chunk->fullbrightBackground) {
+      m_backgroundCacheValid = false;
+      return false;
+    }
+    key.chunks.append(chunk);
+  }
+
+  bool stable = m_backgroundCacheKey.matches(key);
+  if (!stable) {
+    // While the camera moves the cache would be rebuilt every frame, so wait until it holds still.
+    m_backgroundCacheKey = std::move(key);
+    m_backgroundCacheValid = false;
+    return false;
+  }
+
+  String previousEffect = m_renderer->currentEffectName();
+  if (previousEffect != "world")
+    return false;
+
+  if (!m_backgroundCacheValid) {
+    m_renderer->flush();
+    if (!m_renderer->copyEffectState("world", "world_tile_cache")
+        || !m_renderer->clearFrameBuffer("tileCache")
+        || !m_renderer->switchEffectConfig("world_tile_cache"))
+      return false;
+    m_renderer->setEffectParameter("lightMapEnabled", false);
+
+    Map<QuadZLevel, List<TerrainLayerBuffer>> zOrderBuffers;
+    for (auto const& chunk : m_backgroundCacheKey.chunks) {
+      for (auto const& pair : chunk->backgroundExtraLayers)
+        zOrderBuffers[pair.first].appendAll(pair.second);
+      for (auto const& block : chunk->backgroundBlocks)
+        for (auto const& pair : block.layers)
+          zOrderBuffers[pair.first].appendAll(pair.second);
+    }
+    for (auto const& pair : zOrderBuffers) {
+      for (int pass = 0; pass < 2; ++pass) {
+        bool replace = (pass == 0);
+        // Blended quads accumulate premultiplied colour and coverage in the transparent buffer.
+        m_renderer->setBlendModeOverride(replace ? Maybe<BlendMode>() : Maybe<BlendMode>(BlendMode::AlphaAccumulate));
+        for (auto const& entry : pair.second)
+          if (entry.opaque == replace && entry.buffer)
+            m_renderer->renderBuffer(entry.buffer, transformation, replace);
+      }
+    }
+    m_renderer->setBlendModeOverride({});
+    m_renderer->flush();
+    m_renderer->switchEffectConfig(previousEffect);
+    m_backgroundCacheValid = true;
+  }
+
+  m_renderer->flush();
+  if (!m_renderer->copyEffectState("world", "tile_cache_composite")
+      || !m_renderer->switchEffectConfig("tile_cache_composite"))
+    return false;
+  m_renderer->render(RenderQuad(
+      TexturePtr{},
+      RenderVertex{Vec2F(-1.0f, -1.0f), Vec2F(0.0f, 0.0f), Vec4B::filled(255), 0.0f},
+      RenderVertex{Vec2F(1.0f, -1.0f), Vec2F(1.0f, 0.0f), Vec4B::filled(255), 0.0f},
+      RenderVertex{Vec2F(1.0f, 1.0f), Vec2F(1.0f, 1.0f), Vec4B::filled(255), 0.0f},
+      RenderVertex{Vec2F(-1.0f, 1.0f), Vec2F(0.0f, 1.0f), Vec4B::filled(255), 0.0f}));
+  m_renderer->flush();
+  m_renderer->switchEffectConfig(previousEffect);
+
+  if (!m_backgroundCacheLogged) {
+    m_backgroundCacheLogged = true;
+    Logger::info("Background tile cache: in use");
+  }
+  return true;
+}
+
 void TilePainter::setDarkTrim(bool trim) {
   m_darkTrim = trim;
 }
@@ -380,6 +475,15 @@ void TilePainter::renderTerrainChunks(WorldCamera const& camera, TerrainLayer te
         }
       }
     }
+  }
+
+  if (terrainLayer == TerrainLayer::Background && m_backgroundCache) {
+    Mat3F cacheTransformation = Mat3F::identity();
+    cacheTransformation.translate(-Vec2F(camera.worldTileRect().min()));
+    cacheTransformation.scale(TilePixels * camera.pixelRatio());
+    cacheTransformation.translate(camera.tileMinScreen());
+    if (renderCachedBackground(camera, visibleTiles, cacheTransformation))
+      return;
   }
 
   RectI screenTiles = camera.worldTileRect();
@@ -528,6 +632,7 @@ shared_ptr<TilePainter::TerrainChunk const> TilePainter::getTerrainChunk(WorldRe
     RectI tileRange = RectI::withSize(chunkIndex * RenderChunkSize, Vec2I::filled(RenderChunkSize));
     auto chunk = make_shared<TerrainChunk>();
     chunk->tileRect = tileRange;
+    m_buildingFullbrightBackground = false;
     static_assert(DarkBlockSize * DarkBlockSize <= 64, "Background block mask must fit in 64 bits");
     static_assert(RenderChunkSize % DarkBlockSize == 0, "Render chunk must contain whole background blocks");
     for (unsigned by = 0; by < DarkBlocksPerChunk; ++by) {
@@ -681,6 +786,8 @@ shared_ptr<TilePainter::TerrainChunk const> TilePainter::getTerrainChunk(WorldRe
     for (size_t bi = 0; bi < blockPrims.size(); ++bi)
       appendBuffers(chunk->backgroundBlocks[bi].layers, blockPrims[bi].prims, &blockPrims[bi].opaque);
     appendBuffers(chunk->backgroundExtraLayers, extraPrims.prims, &extraPrims.opaque);
+
+    chunk->fullbrightBackground = m_buildingFullbrightBackground;
 
     for (auto const& p : cellPieceStats)
       chunk->bgPieceStats.append(p);
@@ -852,7 +959,9 @@ bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimit
         if (cullableFlags) {
           bool insideCell = partMin[0] >= (float)pos[0] - 0.001f && partMin[1] >= (float)pos[1] - 0.001f
               && partMax[0] <= (float)pos[0] + 1.001f && partMax[1] <= (float)pos[1] + 1.001f;
-          bool fullbright = insideCell && pieceRectHasFullbrightTexel(piecePair.first, partRect);
+          bool fullbright = pieceRectHasFullbrightTexel(piecePair.first, partRect);
+          if (fullbright)
+            m_buildingFullbrightBackground = true;
           noteCullable(zLevel, insideCell && !fullbright);
         }
         quadList.emplace_back(std::in_place_type_t<RenderQuad>(), texture,
@@ -908,7 +1017,9 @@ bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimit
         if (cullableFlags) {
           bool insideCell = partMin[0] >= (float)pos[0] - 0.001f && partMin[1] >= (float)pos[1] - 0.001f
               && partMax[0] <= (float)pos[0] + 1.001f && partMax[1] <= (float)pos[1] + 1.001f;
-          bool fullbright = insideCell && pieceRectHasFullbrightTexel(piecePair.first, partRect);
+          bool fullbright = pieceRectHasFullbrightTexel(piecePair.first, partRect);
+          if (fullbright)
+            m_buildingFullbrightBackground = true;
           noteCullable(zLevel, insideCell && !fullbright);
         }
         quadList.emplace_back(std::in_place_type_t<RenderQuad>(), texture,

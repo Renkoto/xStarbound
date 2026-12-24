@@ -420,6 +420,9 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   m_tilePainter->setOpaqueSplit(configuration->get("tileOpaqueSplit").optBool().value(true));
   m_tilePainter->setTileTrim(configuration->get("tileTrim").optBool().value(true));
   m_tilePainter->setDarkTrim(configuration->get("darkTrim").optBool().value(true));
+  // Off by default while it is being tested.
+  m_tilePainter->setBackgroundCache(configuration->get("tileBackgroundCache").optBool().value(false) && !fancyLighting
+      && !isFullbright && !colourAdjusted && m_assets->json("/rendering.config:lightMapMultiplier").toFloat() > 0.0f);
   m_environmentPainter->setOrbiterClip(configuration->get("orbiterClip").optBool().value(true));
   m_environmentPainter->clearParallaxPlan();
   bool parallaxPlanned = el.parallax && !renderData.parallaxLayers.empty() && !fullTileCover;
