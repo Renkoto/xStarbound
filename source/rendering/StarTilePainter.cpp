@@ -327,11 +327,14 @@ shared_ptr<TilePainter::TerrainChunk const> TilePainter::getTerrainChunk(WorldRe
       for (int y = tileRange.yMin(); y < tileRange.yMax(); ++y) {
         bool foregroundOpaque = false;
         bool foregroundOccludes = this->produceTerrainPrimitives(terrainPrimitives[TerrainLayer::Foreground], TerrainLayer::Foreground, {x, y}, renderData, renderDirectives.foreground, &foregroundOpaque, &opaqueFlags[TerrainLayer::Foreground]);
-        bool occluded = this->produceTerrainPrimitives(terrainPrimitives[TerrainLayer::Midground], TerrainLayer::Midground, {x, y}, renderData, renderDirectives.midground, nullptr, &opaqueFlags[TerrainLayer::Midground]) || foregroundOccludes;
+        bool midgroundOpaque = false;
+        bool midgroundOccludes = this->produceTerrainPrimitives(terrainPrimitives[TerrainLayer::Midground], TerrainLayer::Midground, {x, y}, renderData, renderDirectives.midground, &midgroundOpaque, &opaqueFlags[TerrainLayer::Midground]);
+        // A cell fully covered by an opaque solid block hides the background tiles, parallax and sky behind it.
+        bool occluded = midgroundOccludes || foregroundOccludes || foregroundOpaque || midgroundOpaque;
         bool backgroundOpaque = false;
         if (!occluded)
           this->produceTerrainPrimitives(terrainPrimitives[TerrainLayer::Background], TerrainLayer::Background, {x, y}, renderData, renderDirectives.background, &backgroundOpaque, &opaqueFlags[TerrainLayer::Background]);
-        if (foregroundOpaque || backgroundOpaque)
+        if (foregroundOpaque || midgroundOpaque || backgroundOpaque)
           chunk->opaqueCells.append({x, y});
       }
     }
@@ -545,7 +548,7 @@ bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimit
       if (!variant) continue;
       RectF textureCoords = variant->wrap(variance);
       RectF worldCoords = RectF::withSize(piecePair.second / TilePixels + Vec2F(pos), textureCoords.size() / TilePixels);
-      if (opaqueCell && terrainLayer == TerrainLayer::Background
+      if (opaqueCell && color[3] == 255
           && worldCoords.min()[0] <= (float)pos[0] + 0.001f && worldCoords.min()[1] <= (float)pos[1] + 0.001f
           && worldCoords.max()[0] >= (float)pos[0] + 0.999f && worldCoords.max()[1] >= (float)pos[1] + 0.999f
           && pieceRectOpaque(piecePair.first, textureCoords))
@@ -588,7 +591,7 @@ bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimit
       if (!variant) continue;
       auto& textureCoords = variant->wrap(variance);
       RectF worldCoords = RectF::withSize(piecePair.second / TilePixels + Vec2F(pos), textureCoords.size() / TilePixels);
-      if (opaqueCell && terrainLayer == TerrainLayer::Background
+      if (opaqueCell && color[3] == 255
           && worldCoords.min()[0] <= (float)pos[0] + 0.001f && worldCoords.min()[1] <= (float)pos[1] + 0.001f
           && worldCoords.max()[0] >= (float)pos[0] + 0.999f && worldCoords.max()[1] >= (float)pos[1] + 0.999f
           && pieceRectOpaque(piecePair.first, textureCoords))
@@ -635,7 +638,7 @@ bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimit
         color, 1.0f);
   }
 
-  if (opaqueCell && terrainLayer == TerrainLayer::Foreground && occlude && producedPiece)
+  if (opaqueCell && terrainLayer != TerrainLayer::Background && occlude && producedPiece)
     *opaqueCell = true;
 
   return occlude;
