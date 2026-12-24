@@ -381,6 +381,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   m_tilePainter->setDebugStats(configuration->get("gpuTimers").optBool().value(false));
   m_environmentPainter->setDebrisSharpThreshold(configuration->get("debrisSharpThreshold").optInt().value(64));
   m_environmentPainter->setParallaxTrim(configuration->get("parallaxTrim").optBool().value(true));
+  m_tilePainter->setOpaqueSplit(configuration->get("tileOpaqueSplit").optBool().value(true));
   m_environmentPainter->clearParallaxPlan();
   bool parallaxPlanned = el.parallax && !renderData.parallaxLayers.empty() && !fullTileCover;
   if (parallaxPlanned)

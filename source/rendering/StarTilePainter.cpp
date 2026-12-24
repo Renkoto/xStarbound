@@ -205,6 +205,13 @@ void TilePainter::setDebugStats(bool enabled) {
   m_debugStats = enabled;
 }
 
+void TilePainter::setOpaqueSplit(bool split) {
+  if (split == m_opaqueSplit)
+    return;
+  m_opaqueSplit = split;
+  m_terrainChunkCache.clear();
+}
+
 void TilePainter::cleanup() {
   m_pendingTerrainChunks.clear();
   m_pendingLiquidChunks.clear();
@@ -277,7 +284,7 @@ void TilePainter::renderTerrainChunks(WorldCamera const& camera, TerrainLayer te
     if (!chunk->tileRect.intersects(visibleTiles, false))
       continue;
     for (auto const& pair : chunk->layers.value(terrainLayer))
-      zOrderBuffers[pair.first].append(pair.second);
+      zOrderBuffers[pair.first].appendAll(pair.second);
   }
 
   Mat3F transformation = Mat3F::identity();
@@ -286,8 +293,8 @@ void TilePainter::renderTerrainChunks(WorldCamera const& camera, TerrainLayer te
   transformation.translate(camera.tileMinScreen());
 
   for (auto const& pair : zOrderBuffers) {
-    // Buffers at the same level whose quads are all fully opaque are drawn without blending, before
-    // the blended ones, so cut-out pieces stay on top of the blocks they belong to.
+    // Opaque quads are drawn without blending before the blended quads of the same level, so cut-out
+    // pieces stay on top of the blocks they belong to.
     for (int pass = 0; pass < 2; ++pass) {
       bool replace = (pass == 0);
       for (auto const& entry : pair.second)
@@ -303,7 +310,7 @@ shared_ptr<TilePainter::TerrainChunk const> TilePainter::getTerrainChunk(WorldRe
   pair<Vec2I, ChunkHash> chunkKey = {chunkIndex, terrainChunkHash(renderData, chunkIndex)};
   return m_terrainChunkCache.get(chunkKey, [&](auto const&) {
     HashMap<TerrainLayer, HashMap<QuadZLevel, List<RenderPrimitive>>> terrainPrimitives;
-    HashMap<TerrainLayer, HashMap<QuadZLevel, bool>> opaqueFlags;
+    HashMap<TerrainLayer, HashMap<QuadZLevel, List<uint8_t>>> opaqueFlags;
 
     RectI tileRange = RectI::withSize(chunkIndex * RenderChunkSize, Vec2I::filled(RenderChunkSize));
     auto chunk = make_shared<TerrainChunk>();
@@ -322,7 +329,7 @@ shared_ptr<TilePainter::TerrainChunk const> TilePainter::getTerrainChunk(WorldRe
     }
 
     for (auto& layerPair : terrainPrimitives) {
-      HashMap<QuadZLevel, bool> const* layerFlags = opaqueFlags.ptr(layerPair.first);
+      HashMap<QuadZLevel, List<uint8_t>> const* layerFlags = opaqueFlags.ptr(layerPair.first);
       size_t* layerQuadCount = nullptr;
       double* layerAreaPixels = nullptr;
       if (layerPair.first == TerrainLayer::Background) {
@@ -336,11 +343,6 @@ shared_ptr<TilePainter::TerrainChunk const> TilePainter::getTerrainChunk(WorldRe
         layerAreaPixels = &chunk->fgAreaPixels;
       }
       for (auto& zLevelPair : layerPair.second) {
-        auto rb = m_renderer->createRenderBuffer();
-        rb->set(zLevelPair.second);
-        bool opaque = layerFlags ? layerFlags->value(zLevelPair.first) : false;
-        chunk->layers[layerPair.first][zLevelPair.first] = TerrainLayerBuffer{std::move(rb), opaque};
-
         if (layerQuadCount && layerAreaPixels) {
           for (auto const& prim : zLevelPair.second) {
             if (!prim.is<RenderQuad>())
@@ -358,6 +360,32 @@ shared_ptr<TilePainter::TerrainChunk const> TilePainter::getTerrainChunk(WorldRe
             (*layerQuadCount)++;
             (*layerAreaPixels) += areaPixels;
           }
+        }
+
+        // Split the level into its fully opaque quads (drawn without blending) and the rest.
+        List<RenderPrimitive> opaquePrims, blendedPrims;
+        auto const* flags = layerFlags ? layerFlags->ptr(zLevelPair.first) : nullptr;
+        if (m_opaqueSplit && flags && flags->size() == zLevelPair.second.size()) {
+          for (size_t i = 0; i < zLevelPair.second.size(); ++i) {
+            if ((*flags)[i])
+              opaquePrims.append(std::move(zLevelPair.second[i]));
+            else
+              blendedPrims.append(std::move(zLevelPair.second[i]));
+          }
+        } else {
+          blendedPrims = std::move(zLevelPair.second);
+        }
+
+        auto& buffers = chunk->layers[layerPair.first][zLevelPair.first];
+        if (!opaquePrims.empty()) {
+          auto rb = m_renderer->createRenderBuffer();
+          rb->set(opaquePrims);
+          buffers.append(TerrainLayerBuffer{std::move(rb), true});
+        }
+        if (!blendedPrims.empty()) {
+          auto rb = m_renderer->createRenderBuffer();
+          rb->set(blendedPrims);
+          buffers.append(TerrainLayerBuffer{std::move(rb), false});
         }
       }
     }
@@ -424,16 +452,14 @@ shared_ptr<TilePainter::LiquidChunk const> TilePainter::getLiquidChunk(WorldRend
 
 bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimitive>>& primitives,
     TerrainLayer terrainLayer, Vec2I const& pos, WorldRenderData const& renderData, String const& renderDirectives,
-    bool* opaqueCell, HashMap<QuadZLevel, bool>* opaqueFlags) {
+    bool* opaqueCell, HashMap<QuadZLevel, List<uint8_t>>* opaqueFlags) {
   auto& root = Root::singleton();
 
+  // Records whether the next quad appended to the given z level can be drawn without blending.
   auto noteOpaque = [&](QuadZLevel zLevel, bool opaque) {
     if (!opaqueFlags)
       return;
-    if (auto existing = opaqueFlags->ptr(zLevel))
-      *existing = *existing && opaque;
-    else
-      opaqueFlags->set(zLevel, opaque);
+    (*opaqueFlags)[zLevel].append(opaque ? 1 : 0);
   };
   auto assets = Root::singleton().assets();
   auto materialDatabase = root.materialDatabase();

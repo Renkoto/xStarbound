@@ -60,6 +60,9 @@ public:
 
   void setDebugStats(bool enabled);
 
+  // Draw fully opaque tile quads without blending (default true). Toggling clears cached terrain chunks.
+  void setOpaqueSplit(bool split);
+
   // Screen rectangles not covered by an opaque tile, merged into as few rectangles as possible.
   // Returns false when the tile data does not help (no covered tile, too many pieces, ...).
   bool parallaxVisibleRects(WorldCamera const& camera, List<RectI>& out, bool* fullCover = nullptr) const;
@@ -100,7 +103,7 @@ private:
     // Every quad of the buffer covers its pixels fully, so it can be drawn without blending.
     bool opaque = false;
   };
-  typedef HashMap<TerrainLayer, HashMap<QuadZLevel, TerrainLayerBuffer>> TerrainLayerBuffers;
+  typedef HashMap<TerrainLayer, HashMap<QuadZLevel, List<TerrainLayerBuffer>>> TerrainLayerBuffers;
 
   struct TerrainChunk {
     RectI tileRect;
@@ -138,7 +141,7 @@ private:
 
   bool produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimitive>>& primitives,
       TerrainLayer terrainLayer, Vec2I const& pos, WorldRenderData const& renderData, String const& renderDirectives = "",
-      bool* opaqueCell = nullptr, HashMap<QuadZLevel, bool>* opaqueFlags = nullptr);
+      bool* opaqueCell = nullptr, HashMap<QuadZLevel, List<uint8_t>>* opaqueFlags = nullptr);
   // True when every texel of the given piece texture rectangle has full alpha.
   bool pieceRectOpaque(MaterialRenderPieceConstPtr const& piece, RectF const& texCoords);
   // True when every texel a piece quad can sample is fully opaque or fully transparent, and no
@@ -153,6 +156,7 @@ private:
   List<LiquidInfo> m_liquids;
 
   bool m_debugStats = false;
+  bool m_opaqueSplit = true;
   size_t m_liquidStatFrames = 0;
   size_t m_liquidStatQuads = 0;
   double m_liquidStatArea = 0.0;
