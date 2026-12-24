@@ -43,6 +43,7 @@ void TilePainter::flushCaches(String const& liquidDirectives) {
   m_textureCache.clear();
   m_opaquePieces.clear();
   m_opaqueQuads.clear();
+  m_pieceQuadMasks.clear();
 
   auto& root = Root::singleton();
   auto assets = root.assets();
@@ -145,7 +146,8 @@ void TilePainter::renderLiquid(WorldCamera const& camera) {
   transformation.scale(TilePixels * camera.pixelRatio());
   transformation.translate(camera.tileMinScreen());
 
-  RectI visibleTiles = camera.worldTileRect();
+  // Same one tile margin as setup(), so pieces overhanging from just outside the screen are kept.
+  RectI visibleTiles = camera.worldTileRect().padded(1);
   for (auto const& chunk : m_pendingLiquidChunks) {
     if (!chunk || !chunk->tileRect.intersects(visibleTiles, false))
       continue;
@@ -269,7 +271,8 @@ TilePainter::ChunkHash TilePainter::liquidChunkHash(WorldRenderData& renderData,
 
 void TilePainter::renderTerrainChunks(WorldCamera const& camera, TerrainLayer terrainLayer) {
   Map<QuadZLevel, List<TerrainLayerBuffer>> zOrderBuffers;
-  RectI visibleTiles = camera.worldTileRect();
+  // Same one tile margin as setup(), so pieces overhanging from just outside the screen are kept.
+  RectI visibleTiles = camera.worldTileRect().padded(1);
   if (m_debugStats) {
     size_t* qacc = nullptr;
     double* aacc = nullptr;
@@ -638,7 +641,7 @@ bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimit
         color, 1.0f);
   }
 
-  if (opaqueCell && terrainLayer != TerrainLayer::Background && occlude && producedPiece)
+  if (opaqueCell && terrainLayer == TerrainLayer::Foreground && occlude && producedPiece)
     *opaqueCell = true;
 
   return occlude;
