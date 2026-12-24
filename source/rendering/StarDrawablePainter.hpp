@@ -40,7 +40,7 @@ public:
 
   // screenScale multiplies every emitted screen coordinate, to draw into a smaller frame buffer that is
   // later stretched over the whole screen.
-  void drawDrawable(Drawable const& drawable, float screenScale = 1.0f);
+  void drawDrawable(Drawable const& drawable, float screenScale = 1.0f, RectF const& clipRect = RectF::null());
 
   ImageSoftness imageSoftness(AssetPath const& path);
   void setSoftImageCriteria(int sharpThreshold, float maxHardPercent);

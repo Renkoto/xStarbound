@@ -248,7 +248,7 @@ ImageSoftness DrawablePainter::imageSoftness(AssetPath const& path) {
   return info;
 }
 
-void DrawablePainter::drawDrawable(Drawable const& drawable, float screenScale) {
+void DrawablePainter::drawDrawable(Drawable const& drawable, float screenScale, RectF const& clipRect) {
   Vec4B color = drawable.color.toRgba();
   auto& primitives = m_renderer->immediatePrimitives();
   bool const scaleCoords = screenScale != 1.0f;
@@ -299,6 +299,17 @@ void DrawablePainter::drawDrawable(Drawable const& drawable, float screenScale) 
         lowerRight *= screenScale;
         upperRight *= screenScale;
         upperLeft *= screenScale;
+      }
+
+      // Skip quads that fall entirely outside the requested clip rectangle, so partially off-screen
+      // entities do not waste fill rate on pixels the viewport will discard anyway.
+      if (!clipRect.isNull()) {
+        float minX = std::min(std::min(lowerLeft[0], lowerRight[0]), std::min(upperLeft[0], upperRight[0]));
+        float maxX = std::max(std::max(lowerLeft[0], lowerRight[0]), std::max(upperLeft[0], upperRight[0]));
+        float minY = std::min(std::min(lowerLeft[1], lowerRight[1]), std::min(upperLeft[1], upperRight[1]));
+        float maxY = std::max(std::max(lowerLeft[1], lowerRight[1]), std::max(upperLeft[1], upperRight[1]));
+        if (!clipRect.intersects(RectF(Vec2F(minX, minY), Vec2F(maxX, maxY))))
+          return;
       }
 
       primitives.emplace_back(std::in_place_type_t<RenderQuad>(), texture,
