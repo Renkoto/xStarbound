@@ -1,6 +1,7 @@
 #include "StarEnvironmentPainter.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include "StarDrawablePainter.hpp"
 #include "StarJsonExtra.hpp"
 #include "StarLexicalCast.hpp"
@@ -138,6 +139,62 @@ double appendClippedRayTriangleRect(RendererPtr const& renderer, Vec2F const& or
     area2 += (double)a[0] * (double)b[1] - (double)b[0] * (double)a[1];
   }
   return std::abs(area2) * 0.5;
+}
+
+// Clips a textured convex quad against a screen rectangle, interpolating texture coordinates across
+// clipped edges. The picture is the same as drawing the uncropped quad and cutting it to the rectangle,
+// without a scissor state change or an extra draw call.
+static bool appendClippedTexturedQuad(RendererPtr const& renderer, TexturePtr const& texture, Vec4B const& color,
+    Vec2F const* positions, Vec2F const* uvs, Vec2F const& origin, Vec2F const& size) {
+  struct ClipVertex {
+    Vec2F position;
+    Vec2F uv;
+  };
+  ClipVertex poly[12];
+  ClipVertex next[12];
+  int count = 4;
+  for (int i = 0; i < 4; ++i)
+    poly[i] = {positions[i], uvs[i]};
+
+  auto distance = [&](ClipVertex const& v, int edge) -> float {
+    switch (edge) {
+      case 0: return v.position[0] - origin[0];
+      case 1: return origin[0] + size[0] - v.position[0];
+      case 2: return v.position[1] - origin[1];
+      default: return origin[1] + size[1] - v.position[1];
+    }
+  };
+
+  for (int edge = 0; edge < 4 && count > 0; ++edge) {
+    int nextCount = 0;
+    for (int i = 0; i < count; ++i) {
+      ClipVertex const& cur = poly[i];
+      ClipVertex const& prev = poly[(i + count - 1) % count];
+      float dCur = distance(cur, edge);
+      float dPrev = distance(prev, edge);
+      bool curInside = dCur >= 0.0f;
+      bool prevInside = dPrev >= 0.0f;
+      if (curInside != prevInside) {
+        float t = dPrev / (dPrev - dCur);
+        next[nextCount++] = {prev.position + (cur.position - prev.position) * t, prev.uv + (cur.uv - prev.uv) * t};
+      }
+      if (curInside)
+        next[nextCount++] = cur;
+    }
+    count = nextCount;
+    for (int i = 0; i < count; ++i)
+      poly[i] = next[i];
+  }
+  if (count < 3)
+    return false;
+
+  RenderPoly clipped;
+  clipped.texture = texture;
+  clipped.vertexes.reserve(count);
+  for (int i = 0; i < count; ++i)
+    clipped.vertexes.append(RenderVertex{poly[i].position, poly[i].uv, color, 0.0f});
+  renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderPoly>(), std::move(clipped));
+  return true;
 }
 
 // Opaque screen rectangles merged into horizontal strips with disjoint y ranges and sorted, merged x
@@ -1007,8 +1064,8 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
   }
 }
 
-// Coarse rectangular cover of the screen areas where the sky stays visible, used as glScissor rects.
-// The cover is a superset, so clipRects only removes pixels that parallax or tiles paint over later.
+// Rectangular cover of the screen areas where the sky stays visible, used to clip orbiter quads.
+// The cover is a superset, so clipping only removes pixels that parallax or tiles paint over later.
 bool EnvironmentPainter::orbiterClipRects(List<RectI> const* visibleScreenRects, int screenWidth, int screenHeight, List<RectI>& out) const {
   if (!visibleScreenRects || visibleScreenRects->empty() || screenWidth <= 0 || screenHeight <= 0)
     return false;
@@ -1028,7 +1085,7 @@ bool EnvironmentPainter::orbiterClipRects(List<RectI> const* visibleScreenRects,
 
   // Try finer cells first; if the shape needs many rectangles, use coarser cells (the cover stays a
   // superset of the visible area, so only hidden pixels are drawn again).
-  constexpr size_t MaxClipRects = 16;
+  constexpr size_t MaxClipRects = 32;
   int maxDim = std::max(screenWidth, screenHeight);
   for (unsigned cell = 48; (int)cell <= maxDim || cell == 48; cell *= 2) {
     unsigned cols = (unsigned)((screenWidth + (int)cell - 1) / (int)cell);
@@ -1117,57 +1174,32 @@ void EnvironmentPainter::renderOrbiters(List<SkyOrbiter> const& orbiters, float 
     return;
   }
 
+  // Clip the sprite quads as geometry instead of using one scissor state change and flush per
+  // rectangle. All orbiters stay in one batch and in their original order, and the drawn pixels are
+  // the same as with scissor clipping.
   for (auto const& orbiter : orbiters) {
     // The Sun and its rays are already limited to the visible sky area by their own clipping.
     if (orbiter.type == SkyOrbiterType::Sun) {
-      m_renderer->setScissorRect({});
       drawOrbiter(pixelRatio, screenSize, sky, orbiter, visibleScreenRects);
       continue;
     }
 
-    // Only change the scissor state for rectangles that can touch the sprite. Each state change ends
-    // the current batch, so skipping far rectangles avoids stutter when the visible sky is fragmented.
-    Vec2F position;
-    if (orbiter.type == SkyOrbiterType::Moon) {
-      const Vec2F correctionOrigin = {320, 180};
-      position = (screenSize / 2) + (orbiter.position - correctionOrigin) * pixelRatio;
-    } else {
-      position = orbiter.position * pixelRatio;
-    }
-    TexturePtr texture = m_textureGroup->loadTexture(orbiter.image);
-    if (!texture)
+    OrbiterGeometry geom;
+    if (!orbiterGeometry(pixelRatio, screenSize, sky, orbiter, geom))
       continue;
-    Vec2F texSize(texture->size());
-    RectF uv = RectF::withSize(Vec2F(), texSize);
-    if (m_parallaxTrim) {
-      auto bounds = parallaxBounds(AssetPath(orbiter.image), texture->size());
-      if (!bounds)
-        ;
-      else if (bounds->empty)
-        continue;
-      else
-        uv = bounds->rect;
-    }
-    float extent = orbiter.scale * pixelRatio;
-    Vec2F texCenter = texSize / 2.0f;
-    float hx = std::max(std::abs(uv.xMin() - texCenter[0]), std::abs(uv.xMax() - texCenter[0])) * extent;
-    float hy = std::max(std::abs(uv.yMin() - texCenter[1]), std::abs(uv.yMax() - texCenter[1])) * extent;
-    float radius = std::sqrt(hx * hx + hy * hy);
-    float bx0 = position[0] - radius, bx1 = position[0] + radius;
-    float by0 = position[1] - radius, by1 = position[1] + radius;
-
-    List<RectI> single;
-    for (RectI const& rect : clipRects) {
-      if (bx1 <= (float)rect.xMin() || bx0 >= (float)rect.xMax() || by1 <= (float)rect.yMin() || by0 >= (float)rect.yMax())
-        continue;
-      m_renderer->setScissorRect(rect);
-      single.clear();
-      single.append(rect);
-      drawOrbiter(pixelRatio, screenSize, sky, orbiter, &single);
-      m_renderer->flush();
+    for (auto const& quad : geom.quads) {
+      float bx0 = std::min(std::min(quad.pos[0][0], quad.pos[1][0]), std::min(quad.pos[2][0], quad.pos[3][0]));
+      float bx1 = std::max(std::max(quad.pos[0][0], quad.pos[1][0]), std::max(quad.pos[2][0], quad.pos[3][0]));
+      float by0 = std::min(std::min(quad.pos[0][1], quad.pos[1][1]), std::min(quad.pos[2][1], quad.pos[3][1]));
+      float by1 = std::max(std::max(quad.pos[0][1], quad.pos[1][1]), std::max(quad.pos[2][1], quad.pos[3][1]));
+      for (RectI const& rect : clipRects) {
+        if (bx1 <= (float)rect.xMin() || bx0 >= (float)rect.xMax() || by1 <= (float)rect.yMin() || by0 >= (float)rect.yMax())
+          continue;
+        appendClippedTexturedQuad(m_renderer, geom.texture, geom.color, quad.pos, quad.uv,
+            Vec2F((float)rect.xMin(), (float)rect.yMin()), Vec2F((float)(rect.xMax() - rect.xMin()), (float)(rect.yMax() - rect.yMin())));
+      }
     }
   }
-  m_renderer->setScissorRect({});
   m_renderer->flush();
 }
 
@@ -1832,7 +1864,7 @@ void EnvironmentPainter::drawRay(float pixelRatio,
   emitRayTriangle(farA, 0, nearB, sideAlphaB[3], farB, 0);
 }
 
-void EnvironmentPainter::drawOrbiter(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, SkyOrbiter const& orbiter, List<RectI> const* visibleScreenRects) {
+bool EnvironmentPainter::orbiterGeometry(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, SkyOrbiter const& orbiter, OrbiterGeometry& out) {
   float alpha = 1.0f;
   Vec2F position;
 
@@ -1852,25 +1884,20 @@ void EnvironmentPainter::drawOrbiter(float pixelRatio, Vec2F const& screenSize, 
     alpha = sky.dayLevel;
     // Skip the sun (and its rays) entirely when it contributes nothing.
     if (alpha <= 0.0f)
-      return;
-    if (m_debugStats)
-      m_renderer->gpuTimerMark("rays");
-    drawRays(pixelRatio, sky, position, std::max(screenSize[0], screenSize[1]), m_timer, sky.skyAlpha, screenSize, visibleScreenRects);
-    if (m_debugStats)
-      m_renderer->gpuTimerMark("sunSprite");
+      return false;
   }
 
-  TexturePtr texture = m_textureGroup->loadTexture(orbiter.image);
-  if (!texture) return;
-  Vec2F texSize = Vec2F(texture->size());
+  out.texture = m_textureGroup->loadTexture(orbiter.image);
+  if (!out.texture) return false;
+  Vec2F texSize = Vec2F(out.texture->size());
 
   // Crop the sprite to the non-transparent part of its image (same picture, less fill).
   RectF uv = RectF::withSize(Vec2F(), texSize);
   if (m_parallaxTrim) {
-    auto bounds = parallaxBounds(AssetPath(orbiter.image), texture->size());
+    auto bounds = parallaxBounds(AssetPath(orbiter.image), out.texture->size());
     if (bounds) {
       if (bounds->empty)
-        return;
+        return false;
       uv = bounds->rect;
     }
   }
@@ -1879,19 +1906,59 @@ void EnvironmentPainter::drawOrbiter(float pixelRatio, Vec2F const& screenSize, 
   float extent = orbiter.scale * pixelRatio;
   Vec2F texCenter = texSize / 2.0f;
   auto texCorner = [&](float u, float v) { return renderMatrix.transformVec2(position + (Vec2F(u, v) - texCenter) * extent); };
-  Vec4B renderColor = Vec4B(255, 255, 255, 255 * alpha);
+  out.color = Vec4B(255, 255, 255, 255 * alpha);
+  out.quads.clear();
+  auto addQuad = [&](float u0, float v0, float u1, float v1) {
+    OrbiterQuad quad;
+    quad.pos[0] = texCorner(u0, v0); quad.uv[0] = Vec2F(u0, v0);
+    quad.pos[1] = texCorner(u1, v0); quad.uv[1] = Vec2F(u1, v0);
+    quad.pos[2] = texCorner(u1, v1); quad.uv[2] = Vec2F(u1, v1);
+    quad.pos[3] = texCorner(u0, v1); quad.uv[3] = Vec2F(u0, v1);
+    out.quads.append(quad);
+  };
 
-  Vec2F c0 = texCorner(uv.xMin(), uv.yMin());
-  Vec2F c1 = texCorner(uv.xMax(), uv.yMin());
-  Vec2F c2 = texCorner(uv.xMax(), uv.yMax());
-  Vec2F c3 = texCorner(uv.xMin(), uv.yMax());
+  // Draw only the non-empty cells of the sprite when that cuts a good part of its area.
+  if (m_parallaxTrim) {
+    if (auto cells = parallaxCells(AssetPath(orbiter.image), out.texture->size())) {
+      for (RectF const& cellRect : *cells)
+        addQuad(cellRect.xMin(), cellRect.yMin(), cellRect.xMax(), cellRect.yMax());
+      return true;
+    }
+  }
+
+  addQuad(uv.xMin(), uv.yMin(), uv.xMax(), uv.yMax());
+  return true;
+}
+
+void EnvironmentPainter::drawOrbiter(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, SkyOrbiter const& orbiter, List<RectI> const* visibleScreenRects) {
+  if (orbiter.type == SkyOrbiterType::Sun) {
+    float alpha = sky.dayLevel;
+    if (alpha <= 0.0f)
+      return;
+    Vec2F position = orbiter.position * pixelRatio;
+    if (m_debugStats)
+      m_renderer->gpuTimerMark("rays");
+    drawRays(pixelRatio, sky, position, std::max(screenSize[0], screenSize[1]), m_timer, sky.skyAlpha, screenSize, visibleScreenRects);
+    if (m_debugStats)
+      m_renderer->gpuTimerMark("sunSprite");
+  }
+
+  OrbiterGeometry geom;
+  if (!orbiterGeometry(pixelRatio, screenSize, sky, orbiter, geom))
+    return;
 
   // Skip the sprite when none of the screen areas left visible touches its bounds.
   if (visibleScreenRects && !visibleScreenRects->empty()) {
-    float bx0 = std::min(std::min(c0[0], c1[0]), std::min(c2[0], c3[0]));
-    float bx1 = std::max(std::max(c0[0], c1[0]), std::max(c2[0], c3[0]));
-    float by0 = std::min(std::min(c0[1], c1[1]), std::min(c2[1], c3[1]));
-    float by1 = std::max(std::max(c0[1], c1[1]), std::max(c2[1], c3[1]));
+    float bx0 = std::numeric_limits<float>::max(), bx1 = -std::numeric_limits<float>::max();
+    float by0 = std::numeric_limits<float>::max(), by1 = -std::numeric_limits<float>::max();
+    for (auto const& quad : geom.quads) {
+      for (int i = 0; i < 4; ++i) {
+        bx0 = std::min(bx0, quad.pos[i][0]);
+        bx1 = std::max(bx1, quad.pos[i][0]);
+        by0 = std::min(by0, quad.pos[i][1]);
+        by1 = std::max(by1, quad.pos[i][1]);
+      }
+    }
     bool touches = false;
     for (RectI const& r : *visibleScreenRects) {
       if (bx1 > (float)r.xMin() && bx0 < (float)r.xMax() && by1 > (float)r.yMin() && by0 < (float)r.yMax()) {
@@ -1903,31 +1970,13 @@ void EnvironmentPainter::drawOrbiter(float pixelRatio, Vec2F const& screenSize, 
       return;
   }
 
-  // Draw only the non-empty cells of the sprite when that cuts a good part of its area.
-  if (m_parallaxTrim) {
-    if (auto cells = parallaxCells(AssetPath(orbiter.image), texture->size())) {
-      for (RectF const& cellRect : *cells) {
-        Vec2F lowerLeft = texCorner(cellRect.xMin(), cellRect.yMin());
-        Vec2F lowerRight = texCorner(cellRect.xMax(), cellRect.yMin());
-        Vec2F upperRight = texCorner(cellRect.xMax(), cellRect.yMax());
-        Vec2F upperLeft = texCorner(cellRect.xMin(), cellRect.yMax());
-        m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), texture,
-            lowerLeft, Vec2F(cellRect.xMin(), cellRect.yMin()),
-            lowerRight, Vec2F(cellRect.xMax(), cellRect.yMin()),
-            upperRight, Vec2F(cellRect.xMax(), cellRect.yMax()),
-            upperLeft, Vec2F(cellRect.xMin(), cellRect.yMax()),
-            renderColor, 0.0f);
-      }
-      return;
-    }
-  }
-
-  m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), std::move(texture),
-      c0, Vec2F(uv.xMin(), uv.yMin()),
-      c1, Vec2F(uv.xMax(), uv.yMin()),
-      c2, Vec2F(uv.xMax(), uv.yMax()),
-      c3, Vec2F(uv.xMin(), uv.yMax()),
-      renderColor, 0.0f);
+  auto& primitives = m_renderer->immediatePrimitives();
+  for (auto const& quad : geom.quads)
+    primitives.emplace_back(std::in_place_type_t<RenderQuad>(), geom.texture,
+        RenderVertex{quad.pos[0], quad.uv[0], geom.color, 0.0f},
+        RenderVertex{quad.pos[1], quad.uv[1], geom.color, 0.0f},
+        RenderVertex{quad.pos[2], quad.uv[2], geom.color, 0.0f},
+        RenderVertex{quad.pos[3], quad.uv[3], geom.color, 0.0f});
 }
 
 uint64_t EnvironmentPainter::starsHash(SkyRenderData const& sky, Vec2F const& viewSize) const {

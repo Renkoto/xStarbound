@@ -86,8 +86,21 @@ private:
       List<RectI> const* visibleScreenRects = nullptr);
   void drawOrbiter(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, SkyOrbiter const& orbiter, List<RectI> const* visibleScreenRects = nullptr);
   void renderOrbiters(List<SkyOrbiter> const& orbiters, float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects);
-  // Coarse rectangular cover of the visible screen areas for glScissor clipping. False when clipping is not useful.
+  // Rectangular cover of the visible screen areas used to clip orbiter quads. False when clipping is not useful.
   bool orbiterClipRects(List<RectI> const* visibleScreenRects, int screenWidth, int screenHeight, List<RectI>& out) const;
+  // A rotated sprite quad: screen positions and texture coordinates of its four corners.
+  struct OrbiterQuad {
+    Vec2F pos[4];
+    Vec2F uv[4];
+  };
+  struct OrbiterGeometry {
+    TexturePtr texture;
+    Vec4B color;
+    List<OrbiterQuad> quads;
+  };
+  // Builds the sprite quads of an orbiter, cropped to the non-transparent bounds and cells of its image.
+  // False when the orbiter draws nothing (Sun below the horizon, empty image, texture not loaded).
+  bool orbiterGeometry(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, SkyOrbiter const& orbiter, OrbiterGeometry& out);
 
   // Non-transparent bounds of a parallax image, in texels. Cached per image path.
   struct ParallaxBounds {
