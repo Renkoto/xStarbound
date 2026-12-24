@@ -471,7 +471,8 @@ void main() {
         }
       }
       finalColor.rgb = applyPerPixelNormalShading(texColor, finalColor.rgb, lightRgb, lightSampleUv);
-    } else {
+    } else if (finalColor.r != 0.0 || finalColor.g != 0.0 || finalColor.b != 0.0) {
+      // Pure black stays black under any light map, so skip the light map fetch (alpha-only shadow overlays).
       finalColor.rgb *= sampleClassicLightMap(fragmentLightMapCoordinate, 1.0 / max(lightMapSize, vec2(1.0))) * finalLightMapMultiplier;
     }
   }
