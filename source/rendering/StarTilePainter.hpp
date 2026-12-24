@@ -53,8 +53,8 @@ public:
   void setup(WorldCamera const& camera, WorldRenderData& renderData,
       TilePainterDirectives const& renderDirectives = TilePainterDirectives{TerrainLayerDirectives{"", "", ""}, ""});
 
-  // When darkSource is given, fully dark background wall cells are replaced by opaque black cells
-  // (drawn only where the screen can see them).
+  // When darkSource is given, fully dark cells with a fully opaque background wall are replaced by
+  // opaque black cells (drawn only where the screen can see them).
   void renderBackground(WorldCamera const& camera, WorldRenderData const* darkSource = nullptr);
   void renderMidground(WorldCamera const& camera);
   void renderLiquid(WorldCamera const& camera);
@@ -170,7 +170,8 @@ private:
   static ChunkHash liquidChunkHash(WorldRenderData& renderData, Vec2I chunkIndex);
 
   void renderTerrainChunks(WorldCamera const& camera, TerrainLayer terrainLayer, WorldRenderData const* darkSource = nullptr);
-  // True when every visible cell of the block is dark and can be replaced by an opaque black cell.
+  // True when every visible cell of the block is dark and has a fully opaque background wall, so it
+  // can be replaced by an opaque black cell.
   bool isBackgroundBlockDark(BackgroundBlock const& block, RectI const& visibleTiles, WorldRenderData const& renderData) const;
 
   shared_ptr<TerrainChunk const> getTerrainChunk(WorldRenderData& renderData, Vec2I chunkIndex, TerrainLayerDirectives const& renderDirectives = {"", "", ""});

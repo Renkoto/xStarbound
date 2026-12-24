@@ -293,12 +293,13 @@ bool TilePainter::isBackgroundBlockDark(BackgroundBlock const& block, RectI cons
       int localX = x - r.xMin(), localY = y - r.yMin();
       uint64_t cellBit = uint64_t(1) << (localX + localY * (int)DarkBlockSize);
       // Replacing a cell without its own background quads would also hide lower layers (parallax, sky).
-      if (!(block.cullableCells & cellBit) || (block.uncullableCells & cellBit))
-        return false;
-      // The classic light map is bilinearly filtered: a cell samples its own texel and its 8 neighbours.
+                if (!(block.cullableCells & cellBit) || (block.uncullableCells & cellBit))
+            return false;
+      // The classic light map is filtered with up to 2 texels of support (bicubic): require every
+      // texel that can reach the cell to be zero.
       int lx = x - renderData.lightMinPosition[0], ly = y - renderData.lightMinPosition[1];
-      for (int dy = -1; dy <= 1; ++dy) {
-        for (int dx = -1; dx <= 1; ++dx) {
+      for (int dy = -2; dy <= 2; ++dy) {
+        for (int dx = -2; dx <= 2; ++dx) {
           int tx = lx + dx, ty = ly + dy;
           if (tx < 0 || ty < 0 || tx >= lw || ty >= lh)
             return false;
@@ -527,7 +528,9 @@ shared_ptr<TilePainter::TerrainChunk const> TilePainter::getTerrainChunk(WorldRe
             for (size_t i = 0; i < prims.size(); ++i) {
               countQuad(chunk->bgQuadCount, chunk->bgAreaPixels, prims[i]);
               uint8_t op = opaqueFlagsOk ? (*opPtr)[i] : 0;
-              bool cullable = cullableFlagsOk && ((*cuPtr)[i] != 0);
+              // Only fully opaque walls can be replaced by opaque black: translucent walls (ice,
+              // glass) let parallax or lower layers show through in dark cells.
+              bool cullable = cullableFlagsOk && ((*cuPtr)[i] != 0) && op != 0 && backgroundOpaque;
               if (cullable) {
                 cellHasCullable = true;
                 auto& block = chunk->backgroundBlocks[bi];
