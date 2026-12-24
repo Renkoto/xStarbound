@@ -62,6 +62,8 @@ public:
 
   // Draw fully opaque tile quads without blending (default true). Toggling clears cached terrain chunks.
   void setOpaqueSplit(bool split);
+  // Crop terrain tile quads to their non-transparent texels (default true). Toggling clears cached terrain chunks.
+  void setTileTrim(bool trim);
 
   // Screen rectangles not covered by an opaque tile, merged into as few rectangles as possible.
   // Returns false when the tile data does not help (no covered tile, too many pieces, ...).
@@ -103,6 +105,14 @@ private:
     // Every quad of the buffer covers its pixels fully, so it can be drawn without blending.
     bool opaque = false;
   };
+
+  struct PieceQuadPart {
+    // Texture rectangle in texels, inside the original piece rectangle.
+    RectF rect;
+    bool opaque = false;
+  };
+  // Null means the original rectangle is used unchanged; an empty list means it draws nothing.
+  typedef shared_ptr<List<PieceQuadPart> const> PieceQuadMask;
   typedef HashMap<TerrainLayer, HashMap<QuadZLevel, List<TerrainLayerBuffer>>> TerrainLayerBuffers;
 
   struct TerrainChunk {
@@ -147,6 +157,9 @@ private:
   // True when every texel a piece quad can sample is fully opaque or fully transparent, and no
   // partially transparent texel can be sampled at its edges.
   bool pieceQuadOpaque(MaterialRenderPieceConstPtr const& piece, RectF const& texCoords);
+  // Non-transparent parts of a piece quad. Crops transparent borders and splits sparse pieces into
+  // cells, keeping a margin for bilinear filtering. Cached per texture rectangle.
+  PieceQuadMask pieceQuadMask(MaterialRenderPieceConstPtr const& piece, RectF const& texCoords);
   void produceLiquidPrimitives(HashMap<LiquidId, List<RenderPrimitive>>& primitives, Vec2I const& pos, WorldRenderData const& renderData, String const& renderDirectives = "");
   // Merge adjacent liquid quads of the same liquid into maximal rectangles to reduce primitive/draw-call count.
   List<RenderPrimitive> mergeLiquidQuads(List<RenderPrimitive> const& primitives);
@@ -157,6 +170,7 @@ private:
 
   bool m_debugStats = false;
   bool m_opaqueSplit = true;
+  bool m_tileTrim = true;
   size_t m_liquidStatFrames = 0;
   size_t m_liquidStatQuads = 0;
   double m_liquidStatArea = 0.0;
@@ -179,6 +193,7 @@ private:
   HashTtlCache<TextureKey, TexturePtr, TextureKeyHash> m_textureCache;
   HashMap<String, bool> m_opaquePieces;
   HashMap<String, bool> m_opaqueQuads;
+  HashMap<String, PieceQuadMask> m_pieceQuadMasks;
   HashTtlCache<pair<Vec2I, ChunkHash>, shared_ptr<TerrainChunk const>> m_terrainChunkCache;
   HashTtlCache<pair<Vec2I, ChunkHash>, shared_ptr<LiquidChunk const>> m_liquidChunkCache;
 

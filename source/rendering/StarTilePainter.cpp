@@ -1,5 +1,6 @@
 #include "StarTilePainter.hpp"
 #include "StarAssets.hpp"
+#include "StarImage.hpp"
 #include "StarJsonExtra.hpp"
 #include "StarLexicalCast.hpp"
 #include "StarLiquidsDatabase.hpp"
@@ -209,6 +210,13 @@ void TilePainter::setOpaqueSplit(bool split) {
   if (split == m_opaqueSplit)
     return;
   m_opaqueSplit = split;
+  m_terrainChunkCache.clear();
+}
+
+void TilePainter::setTileTrim(bool trim) {
+  if (trim == m_tileTrim)
+    return;
+  m_tileTrim = trim;
   m_terrainChunkCache.clear();
 }
 
@@ -542,18 +550,25 @@ bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimit
           && worldCoords.max()[0] >= (float)pos[0] + 0.999f && worldCoords.max()[1] >= (float)pos[1] + 0.999f
           && pieceRectOpaque(piecePair.first, textureCoords))
         *opaqueCell = true;
-      noteOpaque(zLevel, color[3] == 255 && pieceQuadOpaque(piecePair.first, textureCoords));
       producedPiece = true;
-      quadList.emplace_back(std::in_place_type_t<RenderQuad>(), std::move(texture),
-          worldCoords.min(),
-          textureCoords.min(),
-          Vec2F(worldCoords.xMax(), worldCoords.yMin()),
-          Vec2F(textureCoords.xMax(), textureCoords.yMin()),
-          worldCoords.max(),
-          textureCoords.max(),
-          Vec2F(worldCoords.xMin(), worldCoords.yMax()),
-          Vec2F(textureCoords.xMin(), textureCoords.yMax()),
-          color, 1.0f);
+      auto emitPart = [&](RectF const& partRect, bool opaque) {
+        noteOpaque(zLevel, color[3] == 255 && opaque);
+        Vec2F partMin = worldCoords.min() + (partRect.min() - textureCoords.min()) / (float)TilePixels;
+        Vec2F partMax = worldCoords.min() + (partRect.max() - textureCoords.min()) / (float)TilePixels;
+        quadList.emplace_back(std::in_place_type_t<RenderQuad>(), texture,
+            partMin, partRect.min(),
+            Vec2F(partMax[0], partMin[1]), Vec2F(partRect.xMax(), partRect.yMin()),
+            partMax, partRect.max(),
+            Vec2F(partMin[0], partMax[1]), Vec2F(partRect.xMin(), partRect.yMax()),
+            color, 1.0f);
+      };
+      auto mask = m_tileTrim ? pieceQuadMask(piecePair.first, textureCoords) : PieceQuadMask();
+      if (!mask) {
+        emitPart(textureCoords, pieceQuadOpaque(piecePair.first, textureCoords));
+      } else {
+        for (auto const& part : *mask)
+          emitPart(part.rect, part.opaque);
+      }
     }
   }
 
@@ -578,14 +593,25 @@ bool TilePainter::produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimit
           && worldCoords.max()[0] >= (float)pos[0] + 0.999f && worldCoords.max()[1] >= (float)pos[1] + 0.999f
           && pieceRectOpaque(piecePair.first, textureCoords))
         *opaqueCell = true;
-      noteOpaque(zLevel, color[3] == 255 && pieceQuadOpaque(piecePair.first, textureCoords));
       producedPiece = true;
-      quadList.emplace_back(std::in_place_type_t<RenderQuad>(), std::move(texture),
-          worldCoords.min(), textureCoords.min(),
-          Vec2F(worldCoords.xMax(), worldCoords.yMin()), Vec2F(textureCoords.xMax(), textureCoords.yMin()),
-          worldCoords.max(), textureCoords.max(),
-          Vec2F(worldCoords.xMin(), worldCoords.yMax()), Vec2F(textureCoords.xMin(), textureCoords.yMax()),
-          color, 1.0f);
+      auto emitPart = [&](RectF const& partRect, bool opaque) {
+        noteOpaque(zLevel, color[3] == 255 && opaque);
+        Vec2F partMin = worldCoords.min() + (partRect.min() - textureCoords.min()) / (float)TilePixels;
+        Vec2F partMax = worldCoords.min() + (partRect.max() - textureCoords.min()) / (float)TilePixels;
+        quadList.emplace_back(std::in_place_type_t<RenderQuad>(), texture,
+            partMin, partRect.min(),
+            Vec2F(partMax[0], partMin[1]), Vec2F(partRect.xMax(), partRect.yMin()),
+            partMax, partRect.max(),
+            Vec2F(partMin[0], partMax[1]), Vec2F(partRect.xMin(), partRect.yMax()),
+            color, 1.0f);
+      };
+      auto mask = m_tileTrim ? pieceQuadMask(piecePair.first, textureCoords) : PieceQuadMask();
+      if (!mask) {
+        emitPart(textureCoords, pieceQuadOpaque(piecePair.first, textureCoords));
+      } else {
+        for (auto const& part : *mask)
+          emitPart(part.rect, part.opaque);
+      }
     }
   }
 
@@ -708,6 +734,183 @@ bool TilePainter::pieceQuadOpaque(MaterialRenderPieceConstPtr const& piece, Rect
     m_opaqueQuads.clear();
   m_opaqueQuads.set(key, opaque);
   return opaque;
+}
+
+TilePainter::PieceQuadMask TilePainter::pieceQuadMask(MaterialRenderPieceConstPtr const& piece, RectF const& texCoords) {
+  int x0 = (int)std::floor(texCoords.xMin() + 0.001f), y0 = (int)std::floor(texCoords.yMin() + 0.001f);
+  int x1 = (int)std::ceil(texCoords.xMax() - 0.001f), y1 = (int)std::ceil(texCoords.yMax() - 0.001f);
+  if (x1 <= x0 || y1 <= y0)
+    return nullptr;
+  // Only whole texel rectangles are trimmed; fractional rectangles use the original quad.
+  if (std::abs(texCoords.xMin() - (float)x0) > 0.002f || std::abs(texCoords.yMin() - (float)y0) > 0.002f
+      || std::abs(texCoords.xMax() - (float)x1) > 0.002f || std::abs(texCoords.yMax() - (float)y1) > 0.002f)
+    return nullptr;
+
+  String key = strf("{}?{};{};{};{}", piece->texture, x0, y0, x1, y1);
+  if (auto found = m_pieceQuadMasks.ptr(key))
+    return *found;
+
+  PieceQuadMask result;
+  if (auto image = Root::singleton().assets()->tryImage(AssetPath(piece->texture))) {
+    int iw = (int)image->width(), ih = (int)image->height();
+    if ((image->pixelFormat() == PixelFormat::RGBA32 || image->pixelFormat() == PixelFormat::BGRA32)
+        && x0 >= 0 && y0 >= 0 && x1 <= iw && y1 <= ih) {
+      uint8_t const* data = image->data();
+      auto alphaAt = [&](int x, int y) -> uint8_t { return data[((size_t)y * iw + x) * 4 + 3]; };
+      auto fullyOpaque = [&](int ax0, int ay0, int ax1, int ay1) -> bool {
+        for (int y = ay0; y < ay1; ++y)
+          for (int x = ax0; x < ax1; ++x)
+            if (alphaAt(x, y) != 255)
+              return false;
+        // Same border rule as pieceQuadOpaque: no partially transparent texel can be sampled at the edges.
+        int bx0 = std::max(0, ax0 - 1), bx1 = std::min(iw, ax1 + 1);
+        int by0 = std::max(0, ay0 - 1), by1 = std::min(ih, ay1 + 1);
+        for (int y = by0; y < by1; ++y)
+          for (int x = bx0; x < bx1; ++x) {
+            if (x >= ax0 && x < ax1 && y >= ay0 && y < ay1)
+              continue;
+            uint8_t alpha = alphaAt(x, y);
+            if (alpha != 0 && alpha != 255)
+              return false;
+          }
+        return true;
+      };
+
+      int minX = iw, maxX = -1, minY = ih, maxY = -1;
+      for (int y = y0; y < y1; ++y) {
+        uint8_t const* row = data + (size_t)y * iw * 4;
+        for (int x = x0; x < x1; ++x)
+          if (row[x * 4 + 3] != 0) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+      }
+
+      if (maxX < minX) {
+        // Fully transparent rectangle: skip it when the neighbouring texels cannot bleed into it.
+        bool fringe = false;
+        int bx0 = std::max(0, x0 - 1), bx1 = std::min(iw, x1 + 1);
+        int by0 = std::max(0, y0 - 1), by1 = std::min(ih, y1 + 1);
+        for (int y = by0; y < by1 && !fringe; ++y)
+          for (int x = bx0; x < bx1; ++x) {
+            if (x >= x0 && x < x1 && y >= y0 && y < y1)
+              continue;
+            if (alphaAt(x, y) != 0) {
+              fringe = true;
+              break;
+            }
+          }
+        if (!fringe)
+          result = make_shared<List<PieceQuadPart>>();
+      } else {
+        const int margin = 2;
+        int bx0 = std::max(x0, minX - margin), bx1 = std::min(x1, maxX + 1 + margin);
+        int by0 = std::max(y0, minY - margin), by1 = std::min(y1, maxY + 1 + margin);
+        double origArea = (double)(x1 - x0) * (double)(y1 - y0);
+        double bboxArea = (double)(bx1 - bx0) * (double)(by1 - by0);
+
+        // Sparse multi-tile pieces: try grids of cells (finest first) and keep one that cuts area
+        // without adding many quads. Every non-transparent texel marks its cell and neighbours
+        // within the filtering margin.
+        bool useCells = false;
+        List<RectF> cellRects;
+        int width = x1 - x0, height = y1 - y0;
+        int maxDim = std::max(width, height);
+        for (int cell = 8; (width >= 16 || height >= 16) && cell < maxDim; cell *= 2) {
+          int cols = (width + cell - 1) / cell, rows = (height + cell - 1) / cell;
+          List<uint8_t> used((size_t)cols * rows, 0);
+          for (int y = y0; y < y1; ++y) {
+            uint8_t const* row = data + (size_t)y * iw * 4;
+            for (int x = x0; x < x1; ++x) {
+              if (row[x * 4 + 3] == 0)
+                continue;
+              int tx0 = std::max(x0, x - margin), tx1 = std::min(x1 - 1, x + margin);
+              int ty0 = std::max(y0, y - margin), ty1 = std::min(y1 - 1, y + margin);
+              int cx0 = (tx0 - x0) / cell, cx1 = (tx1 - x0) / cell;
+              int cy0 = (ty0 - y0) / cell, cy1 = (ty1 - y0) / cell;
+              for (int cy = cy0; cy <= cy1; ++cy)
+                for (int cx = cx0; cx <= cx1; ++cx)
+                  used[(size_t)cy * cols + cx] = 1;
+            }
+          }
+
+          struct Run { int x0, x1, y0, y1; };
+          List<Run> open, finished;
+          for (int cy = 0; cy < rows; ++cy) {
+            List<Run> current;
+            for (int cx = 0; cx < cols;) {
+              if (!used[(size_t)cy * cols + cx]) { ++cx; continue; }
+              int start = cx;
+              while (cx < cols && used[(size_t)cy * cols + cx]) ++cx;
+              current.append({start, cx, cy, cy + 1});
+            }
+            List<Run> nextOpen;
+            for (auto const& run : current) {
+              bool merged = false;
+              for (auto& o : open) {
+                if (o.x0 == run.x0 && o.x1 == run.x1 && o.y1 == cy) {
+                  o.y1 = cy + 1;
+                  nextOpen.append(o);
+                  o.x0 = o.x1 = 0; // consumed
+                  merged = true;
+                  break;
+                }
+              }
+              if (!merged)
+                nextOpen.append(run);
+            }
+            for (auto const& o : open)
+              if (o.x1 != 0)
+                finished.append(o);
+            open = std::move(nextOpen);
+          }
+          for (auto const& o : open)
+            finished.append(o);
+
+          if (finished.size() > 128)
+            continue;
+
+          List<RectF> rects;
+          double area = 0.0;
+          for (auto const& run : finished) {
+            float rx0 = (float)(x0 + run.x0 * cell), rx1 = (float)std::min(x1, x0 + run.x1 * cell);
+            float ry0 = (float)(y0 + run.y0 * cell), ry1 = (float)std::min(y1, y0 + run.y1 * cell);
+            if (rx1 > rx0 && ry1 > ry0) {
+              rects.append(RectF(Vec2F(rx0, ry0), Vec2F(rx1, ry1)));
+              area += (double)(rx1 - rx0) * (double)(ry1 - ry0);
+            }
+          }
+          if (rects.size() <= 16 && area <= bboxArea * 0.7 && area <= bboxArea - 0.5) {
+            cellRects = std::move(rects);
+            useCells = true;
+            break;
+          }
+          // Coarser cells only cover more area; stop once no saving is possible.
+          if (area > bboxArea * 0.8)
+            break;
+        }
+
+        if (useCells) {
+          auto list = make_shared<List<PieceQuadPart>>();
+          for (auto const& r : cellRects)
+            list->append(PieceQuadPart{r, fullyOpaque((int)r.xMin(), (int)r.yMin(), (int)r.xMax(), (int)r.yMax())});
+          result = list;
+        } else if (bboxArea <= origArea - 0.5) {
+          auto list = make_shared<List<PieceQuadPart>>();
+          list->append(PieceQuadPart{RectF(Vec2F((float)bx0, (float)by0), Vec2F((float)bx1, (float)by1)),
+              fullyOpaque(bx0, by0, bx1, by1)});
+          result = list;
+        }
+      }
+    }
+  }
+
+  if (m_pieceQuadMasks.size() > 4096)
+    m_pieceQuadMasks.clear();
+  m_pieceQuadMasks.set(key, result);
+  return result;
 }
 
 bool TilePainter::parallaxVisibleRects(WorldCamera const& camera, List<RectI>& out, bool* fullCover) const {
