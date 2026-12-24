@@ -53,7 +53,9 @@ public:
   void setup(WorldCamera const& camera, WorldRenderData& renderData,
       TilePainterDirectives const& renderDirectives = TilePainterDirectives{TerrainLayerDirectives{"", "", ""}, ""});
 
-  void renderBackground(WorldCamera const& camera);
+  // When darkSource is given, fully dark background wall cells are replaced by opaque black cells
+  // (drawn only where the screen can see them).
+  void renderBackground(WorldCamera const& camera, WorldRenderData const* darkSource = nullptr);
   void renderMidground(WorldCamera const& camera);
   void renderLiquid(WorldCamera const& camera);
   void renderForeground(WorldCamera const& camera);
@@ -64,10 +66,14 @@ public:
   void setOpaqueSplit(bool split);
   // Crop terrain tile quads to their non-transparent texels (default true). Toggling clears cached terrain chunks.
   void setTileTrim(bool trim);
+  // Skip drawing background walls in fully dark cells (default true).
+  void setDarkTrim(bool trim);
 
-  // Screen rectangles not covered by an opaque tile, merged into as few rectangles as possible.
+  // Screen rectangles not covered by an opaque tile (or a dark background wall cell that is replaced by
+  // black), merged into as few rectangles as possible.
   // Returns false when the tile data does not help (no covered tile, too many pieces, ...).
-  bool parallaxVisibleRects(WorldCamera const& camera, List<RectI>& out, bool* fullCover = nullptr) const;
+  bool parallaxVisibleRects(WorldCamera const& camera, List<RectI>& out, bool* fullCover = nullptr,
+      WorldRenderData const* darkSource = nullptr) const;
 
   // Clears any render data, as well as cleaning up old cached textures and
   // chunks.
@@ -106,6 +112,21 @@ private:
     bool opaque = false;
   };
 
+  // Background wall quads are grouped in DarkBlockSize x DarkBlockSize tile blocks so whole dark blocks
+  // can be skipped without rebuilding the cached chunk when the light changes.
+  static unsigned const DarkBlockSize = 8;
+  static unsigned const DarkBlocksPerChunk = RenderChunkSize / DarkBlockSize;
+
+  struct BackgroundBlock {
+    RectI tileRect;
+    // Per-cell bits (x + y * DarkBlockSize): the cell has a cullable background quad / an uncullable one.
+    uint64_t cullableCells = 0;
+    uint64_t uncullableCells = 0;
+    HashMap<QuadZLevel, List<TerrainLayerBuffer>> layers;
+    size_t quadCount = 0;
+    double areaPixels = 0.0;
+  };
+
   struct PieceQuadPart {
     // Texture rectangle in texels, inside the original piece rectangle.
     RectF rect;
@@ -117,7 +138,11 @@ private:
 
   struct TerrainChunk {
     RectI tileRect;
+    // Midground and Foreground layer buffers (background uses backgroundBlocks).
     TerrainLayerBuffers layers;
+    List<BackgroundBlock> backgroundBlocks;
+    // Background quads that cannot be culled per cell (larger than one cell, fullbright texels, damage).
+    HashMap<QuadZLevel, List<TerrainLayerBuffer>> backgroundExtraLayers;
     // World tile positions whose cell is fully covered by an opaque foreground block or background wall.
     List<Vec2I> opaqueCells;
     size_t bgQuadCount = 0;
@@ -144,19 +169,25 @@ private:
   static ChunkHash terrainChunkHash(WorldRenderData& renderData, Vec2I chunkIndex);
   static ChunkHash liquidChunkHash(WorldRenderData& renderData, Vec2I chunkIndex);
 
-  void renderTerrainChunks(WorldCamera const& camera, TerrainLayer terrainLayer);
+  void renderTerrainChunks(WorldCamera const& camera, TerrainLayer terrainLayer, WorldRenderData const* darkSource = nullptr);
+  // True when every visible cell of the block is dark and can be replaced by an opaque black cell.
+  bool isBackgroundBlockDark(BackgroundBlock const& block, RectI const& visibleTiles, WorldRenderData const& renderData) const;
 
   shared_ptr<TerrainChunk const> getTerrainChunk(WorldRenderData& renderData, Vec2I chunkIndex, TerrainLayerDirectives const& renderDirectives = {"", "", ""});
   shared_ptr<LiquidChunk const> getLiquidChunk(WorldRenderData& renderData, Vec2I chunkIndex, String const& renderDirectives = "");
 
   bool produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimitive>>& primitives,
       TerrainLayer terrainLayer, Vec2I const& pos, WorldRenderData const& renderData, String const& renderDirectives = "",
-      bool* opaqueCell = nullptr, HashMap<QuadZLevel, List<uint8_t>>* opaqueFlags = nullptr);
+      bool* opaqueCell = nullptr, HashMap<QuadZLevel, List<uint8_t>>* opaqueFlags = nullptr,
+      HashMap<QuadZLevel, List<uint8_t>>* cullableFlags = nullptr);
   // True when every texel of the given piece texture rectangle has full alpha.
   bool pieceRectOpaque(MaterialRenderPieceConstPtr const& piece, RectF const& texCoords);
   // True when every texel a piece quad can sample is fully opaque or fully transparent, and no
   // partially transparent texel can be sampled at its edges.
   bool pieceQuadOpaque(MaterialRenderPieceConstPtr const& piece, RectF const& texCoords);
+  // True when the piece texture rectangle (or a filtering neighbour) has an alpha 254 texel, which the
+  // futaraFullbright rule draws without lighting.
+  bool pieceRectHasFullbrightTexel(MaterialRenderPieceConstPtr const& piece, RectF const& texCoords);
   // Non-transparent parts of a piece quad. Crops transparent borders and splits sparse pieces into
   // cells, keeping a margin for bilinear filtering. Cached per texture rectangle.
   PieceQuadMask pieceQuadMask(MaterialRenderPieceConstPtr const& piece, RectF const& texCoords);
@@ -175,6 +206,7 @@ private:
   bool m_debugStats = false;
   bool m_opaqueSplit = true;
   bool m_tileTrim = true;
+  bool m_darkTrim = true;
   size_t m_liquidStatFrames = 0;
   size_t m_liquidStatQuads = 0;
   double m_liquidStatArea = 0.0;
@@ -186,6 +218,8 @@ private:
   size_t m_tileStatFrames = 0;
   size_t m_bgTileStatQuads = 0;
   double m_bgTileStatArea = 0.0;
+  size_t m_bgTileStatDarkQuads = 0;
+  double m_bgTileStatDarkArea = 0.0;
   size_t m_mgTileStatQuads = 0;
   double m_mgTileStatArea = 0.0;
   size_t m_fgTileStatQuads = 0;
@@ -197,6 +231,7 @@ private:
   HashTtlCache<TextureKey, TexturePtr, TextureKeyHash> m_textureCache;
   HashMap<String, bool> m_opaquePieces;
   HashMap<String, bool> m_opaqueQuads;
+  HashMap<String, bool> m_fullbrightPieces;
   HashMap<String, PieceQuadMask> m_pieceQuadMasks;
   HashTtlCache<pair<Vec2I, ChunkHash>, shared_ptr<TerrainChunk const>> m_terrainChunkCache;
   HashTtlCache<pair<Vec2I, ChunkHash>, shared_ptr<LiquidChunk const>> m_liquidChunkCache;

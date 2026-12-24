@@ -306,13 +306,24 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
 
   m_tilePainter->setup(m_camera, renderData, m_tileRenderDirectives);
 
+  // Opaque background walls in cells where the classic light map is zero always draw black. When nothing
+  // else changes that black (colour adjustments, tile light preview, xShade), they can be replaced by
+  // opaque black cells instead of drawing the wall quads, and parallax behind them can be skipped.
+  bool colourAdjusted = shaderParameters[0][0] != 0.0f || shaderParameters[0][1] != 0.0f || shaderParameters[0][2] != 0.0f
+      || shaderParameters[2][0] != 0.0f;
+  bool darkTrimAllowed = configuration->get("darkTrim").optBool().value(true) && !fancyLighting && !isFullbright && !colourAdjusted
+      && m_assets->json("/rendering.config:lightMapMultiplier").toFloat() > 0.0f
+      && renderData.tileLightMap.width() <= 1
+      && renderData.lightMap.pixelFormat() == PixelFormat::RGB24 && !renderData.lightMap.empty();
+
   // Tiles are drawn on top of everything drawn in this section. Find the screen areas not covered by an
-  // opaque tile so hidden environment and parallax pixels are skipped.
+  // opaque tile (or a dark background wall cell) so hidden environment and parallax pixels are skipped.
   bool fullTileCover = false;
   List<RectI> parallaxVisible;
   bool parallaxTileOcclusion = false;
   if (configuration->get("parallaxTrim").optBool().value(true))
-    parallaxTileOcclusion = m_tilePainter->parallaxVisibleRects(m_camera, parallaxVisible, &fullTileCover);
+    parallaxTileOcclusion = m_tilePainter->parallaxVisibleRects(m_camera, parallaxVisible, &fullTileCover,
+        darkTrimAllowed ? &renderData : nullptr);
 
   // Stars, Debris Fields, Sky, and Orbiters
 
@@ -383,6 +394,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   m_environmentPainter->setParallaxTrim(configuration->get("parallaxTrim").optBool().value(true));
   m_tilePainter->setOpaqueSplit(configuration->get("tileOpaqueSplit").optBool().value(true));
   m_tilePainter->setTileTrim(configuration->get("tileTrim").optBool().value(true));
+  m_tilePainter->setDarkTrim(configuration->get("darkTrim").optBool().value(true));
   m_environmentPainter->setOrbiterClip(configuration->get("orbiterClip").optBool().value(true));
   m_environmentPainter->clearParallaxPlan();
   bool parallaxPlanned = el.parallax && !renderData.parallaxLayers.empty() && !fullTileCover;
@@ -486,6 +498,8 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
     m_renderer->setEffectParameter("lightMapOffset", m_camera.worldToScreen(Vec2F(renderData.lightMinPosition)));
   }
 
+  WorldRenderData const* darkTileSource = darkTrimAllowed ? &renderData : nullptr;
+
   // Parallax layers
   m_renderer->setGlobalEffectParameter("renderLayer", 1);
 
@@ -543,7 +557,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   gpuMark("bgTiles");
   m_renderer->setGlobalEffectParameter("renderLayer", 3);
   m_renderer->setGlobalEffectParameter("tileRenderLayer", 1);
-  if (el.backgroundTiles) m_tilePainter->renderBackground(m_camera);
+  if (el.backgroundTiles) m_tilePainter->renderBackground(m_camera, darkTileSource);
   m_renderer->setGlobalEffectParameter("tileRenderLayer", 0);
   if (stageCallback)
     stageCallback(RenderStage::PostBackground);
