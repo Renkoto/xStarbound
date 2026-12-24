@@ -1026,71 +1026,86 @@ bool EnvironmentPainter::orbiterClipRects(List<RectI> const* visibleScreenRects,
   if (visibleArea <= 0.0 || visibleArea > (double)screenWidth * (double)screenHeight * 0.75)
     return false;
 
-  unsigned const cell = 48;
-  unsigned cols = (unsigned)((screenWidth + (int)cell - 1) / (int)cell);
-  unsigned rows = (unsigned)((screenHeight + (int)cell - 1) / (int)cell);
-  List<uint8_t> used((size_t)cols * rows, 0);
-  for (RectI const& r : *visibleScreenRects) {
-    int x0 = std::max(0, std::min(screenWidth, r.xMin()));
-    int x1 = std::max(0, std::min(screenWidth, r.xMax()));
-    int y0 = std::max(0, std::min(screenHeight, r.yMin()));
-    int y1 = std::max(0, std::min(screenHeight, r.yMax()));
-    if (x1 <= x0 || y1 <= y0)
-      continue;
-    unsigned cx0 = (unsigned)(x0 / (int)cell), cx1 = (unsigned)((x1 - 1) / (int)cell);
-    unsigned cy0 = (unsigned)(y0 / (int)cell), cy1 = (unsigned)((y1 - 1) / (int)cell);
-    for (unsigned cy = cy0; cy <= cy1; ++cy)
-      for (unsigned cx = cx0; cx <= cx1; ++cx)
-        used[(size_t)cy * cols + cx] = 1;
-  }
-
-  // Merge cells into rectangles: horizontal runs first, then identical runs on consecutive rows.
-  struct Run { unsigned x0, x1, y0, y1; };
-  List<Run> open, finished;
-  for (unsigned cy = 0; cy < rows; ++cy) {
-    List<Run> current;
-    for (unsigned cx = 0; cx < cols;) {
-      if (!used[(size_t)cy * cols + cx]) { ++cx; continue; }
-      unsigned start = cx;
-      while (cx < cols && used[(size_t)cy * cols + cx]) ++cx;
-      current.append({start, cx, cy, cy + 1});
+  // Try finer cells first; if the shape needs many rectangles, use coarser cells (the cover stays a
+  // superset of the visible area, so only hidden pixels are drawn again).
+  constexpr size_t MaxClipRects = 16;
+  int maxDim = std::max(screenWidth, screenHeight);
+  for (unsigned cell = 48; (int)cell <= maxDim || cell == 48; cell *= 2) {
+    unsigned cols = (unsigned)((screenWidth + (int)cell - 1) / (int)cell);
+    unsigned rows = (unsigned)((screenHeight + (int)cell - 1) / (int)cell);
+    List<uint8_t> used((size_t)cols * rows, 0);
+    for (RectI const& r : *visibleScreenRects) {
+      int x0 = std::max(0, std::min(screenWidth, r.xMin()));
+      int x1 = std::max(0, std::min(screenWidth, r.xMax()));
+      int y0 = std::max(0, std::min(screenHeight, r.yMin()));
+      int y1 = std::max(0, std::min(screenHeight, r.yMax()));
+      if (x1 <= x0 || y1 <= y0)
+        continue;
+      unsigned cx0 = (unsigned)(x0 / (int)cell), cx1 = (unsigned)((x1 - 1) / (int)cell);
+      unsigned cy0 = (unsigned)(y0 / (int)cell), cy1 = (unsigned)((y1 - 1) / (int)cell);
+      for (unsigned cy = cy0; cy <= cy1; ++cy)
+        for (unsigned cx = cx0; cx <= cx1; ++cx)
+          used[(size_t)cy * cols + cx] = 1;
     }
-    List<Run> nextOpen;
-    for (auto const& run : current) {
-      bool merged = false;
-      for (auto& o : open) {
-        if (o.x0 == run.x0 && o.x1 == run.x1 && o.y1 == cy) {
-          o.y1 = cy + 1;
-          nextOpen.append(o);
-          o.x0 = o.x1 = 0; // consumed
-          merged = true;
-          break;
-        }
+
+    // Merge cells into rectangles: horizontal runs first, then identical runs on consecutive rows.
+    struct Run { unsigned x0, x1, y0, y1; };
+    List<Run> open, finished;
+    for (unsigned cy = 0; cy < rows; ++cy) {
+      List<Run> current;
+      for (unsigned cx = 0; cx < cols;) {
+        if (!used[(size_t)cy * cols + cx]) { ++cx; continue; }
+        unsigned start = cx;
+        while (cx < cols && used[(size_t)cy * cols + cx]) ++cx;
+        current.append({start, cx, cy, cy + 1});
       }
-      if (!merged)
-        nextOpen.append(run);
+      List<Run> nextOpen;
+      for (auto const& run : current) {
+        bool merged = false;
+        for (auto& o : open) {
+          if (o.x0 == run.x0 && o.x1 == run.x1 && o.y1 == cy) {
+            o.y1 = cy + 1;
+            nextOpen.append(o);
+            o.x0 = o.x1 = 0; // consumed
+            merged = true;
+            break;
+          }
+        }
+        if (!merged)
+          nextOpen.append(run);
+      }
+      for (auto const& o : open)
+        if (o.x1 != 0)
+          finished.append(o);
+      open = std::move(nextOpen);
     }
     for (auto const& o : open)
-      if (o.x1 != 0)
-        finished.append(o);
-    open = std::move(nextOpen);
-  }
-  for (auto const& o : open)
-    finished.append(o);
+      finished.append(o);
 
-  constexpr size_t MaxClipRects = 16;
-  if (finished.empty() || finished.size() > MaxClipRects)
-    return false;
+    if (finished.empty())
+      return false;
+    if (finished.size() > MaxClipRects) {
+      if ((int)cell >= maxDim)
+        return false;
+      continue;
+    }
 
-  for (auto const& run : finished) {
-    int x0 = std::min(screenWidth, (int)(run.x0 * cell));
-    int x1 = std::min(screenWidth, (int)(run.x1 * cell));
-    int y0 = std::min(screenHeight, (int)(run.y0 * cell));
-    int y1 = std::min(screenHeight, (int)(run.y1 * cell));
-    if (x1 > x0 && y1 > y0)
-      out.append(RectI(x0, y0, x1, y1));
+    // One coarse rectangle covering the whole screen saves nothing; let the caller draw normally.
+    if (finished.size() == 1 && finished[0].x0 == 0 && finished[0].y0 == 0 && finished[0].x1 == cols
+        && finished[0].y1 == rows)
+      return false;
+
+    for (auto const& run : finished) {
+      int x0 = std::min(screenWidth, (int)(run.x0 * cell));
+      int x1 = std::min(screenWidth, (int)(run.x1 * cell));
+      int y0 = std::min(screenHeight, (int)(run.y0 * cell));
+      int y1 = std::min(screenHeight, (int)(run.y1 * cell));
+      if (x1 > x0 && y1 > y0)
+        out.append(RectI(x0, y0, x1, y1));
+    }
+    return !out.empty();
   }
-  return !out.empty();
+  return false;
 }
 
 void EnvironmentPainter::renderOrbiters(List<SkyOrbiter> const& orbiters, float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects) {
@@ -1109,8 +1124,42 @@ void EnvironmentPainter::renderOrbiters(List<SkyOrbiter> const& orbiters, float 
       drawOrbiter(pixelRatio, screenSize, sky, orbiter, visibleScreenRects);
       continue;
     }
+
+    // Only change the scissor state for rectangles that can touch the sprite. Each state change ends
+    // the current batch, so skipping far rectangles avoids stutter when the visible sky is fragmented.
+    Vec2F position;
+    if (orbiter.type == SkyOrbiterType::Moon) {
+      const Vec2F correctionOrigin = {320, 180};
+      position = (screenSize / 2) + (orbiter.position - correctionOrigin) * pixelRatio;
+    } else {
+      position = orbiter.position * pixelRatio;
+    }
+    TexturePtr texture = m_textureGroup->loadTexture(orbiter.image);
+    if (!texture)
+      continue;
+    Vec2F texSize(texture->size());
+    RectF uv = RectF::withSize(Vec2F(), texSize);
+    if (m_parallaxTrim) {
+      auto bounds = parallaxBounds(AssetPath(orbiter.image), texture->size());
+      if (!bounds)
+        ;
+      else if (bounds->empty)
+        continue;
+      else
+        uv = bounds->rect;
+    }
+    float extent = orbiter.scale * pixelRatio;
+    Vec2F texCenter = texSize / 2.0f;
+    float hx = std::max(std::abs(uv.xMin() - texCenter[0]), std::abs(uv.xMax() - texCenter[0])) * extent;
+    float hy = std::max(std::abs(uv.yMin() - texCenter[1]), std::abs(uv.yMax() - texCenter[1])) * extent;
+    float radius = std::sqrt(hx * hx + hy * hy);
+    float bx0 = position[0] - radius, bx1 = position[0] + radius;
+    float by0 = position[1] - radius, by1 = position[1] + radius;
+
     List<RectI> single;
     for (RectI const& rect : clipRects) {
+      if (bx1 <= (float)rect.xMin() || bx0 >= (float)rect.xMax() || by1 <= (float)rect.yMin() || by0 >= (float)rect.yMax())
+        continue;
       m_renderer->setScissorRect(rect);
       single.clear();
       single.append(rect);

@@ -941,62 +941,96 @@ bool TilePainter::parallaxVisibleRects(WorldCamera const& camera, List<RectI>& o
 
   // Merge the cells not covered by tiles into rectangles: horizontal runs first, then identical runs on
   // consecutive rows. Each rectangle is drawn as one clipped parallax quad, so keep the count low.
-  struct Run { int x0, x1, y0, y1; };
-  List<Run> open, finished;
-  for (int cy = 0; cy < h; ++cy) {
-    List<Run> current;
-    for (int cx = 0; cx < w;) {
-      if (covered[(size_t)cy * w + cx]) { ++cx; continue; }
-      int start = cx;
-      while (cx < w && !covered[(size_t)cy * w + cx]) ++cx;
-      current.append({start, cx, cy, cy + 1});
-    }
-    List<Run> nextOpen;
-    for (auto const& run : current) {
-      bool merged = false;
-      for (auto& o : open) {
-        if (o.x0 == run.x0 && o.x1 == run.x1 && o.y1 == cy) {
-          o.y1 = cy + 1;
-          nextOpen.append(o);
-          o.x0 = o.x1 = 0; // consumed
-          merged = true;
-          break;
-        }
-      }
-      if (!merged)
-        nextOpen.append(run);
-    }
-    for (auto const& o : open)
-      if (o.x1 != 0)
-        finished.append(o);
-    open = std::move(nextOpen);
-  }
-  for (auto const& o : open)
-    finished.append(o);
-
-  if (finished.size() > 256)
-    return false;
-
+  // If the exact shape is too fragmented, retry with coarser square blocks whose visible area is a
+  // superset of the real one (opaque tiles are drawn on top later, so extra pixels only cost a little).
   Vec2U screenSize = camera.screenSize();
   float scale = TilePixels * camera.pixelRatio();
   Vec2F tileMinScreen = camera.tileMinScreen();
-  for (auto const& run : finished) {
-    float fx0 = tileMinScreen[0] + (float)run.x0 * scale;
-    float fx1 = tileMinScreen[0] + (float)run.x1 * scale;
-    float fy0 = tileMinScreen[1] + (float)run.y0 * scale;
-    float fy1 = tileMinScreen[1] + (float)run.y1 * scale;
-    // Pixels whose centers lie inside [f0, f1). Rectangles touch without gaps or overlap, so no strip
-    // of parallax is skipped between rows with a different terrain profile. Opaque tiles are drawn
-    // over their own cells later using the same transformation, so no margin is needed.
-    int sx = (int)screenSize[0], sy = (int)screenSize[1];
-    int ix0 = std::min(sx, std::max(0, (int)std::ceil(fx0 - 0.5f)));
-    int ix1 = std::min(sx, std::max(0, (int)std::ceil(fx1 - 0.5f)));
-    int iy0 = std::min(sy, std::max(0, (int)std::ceil(fy0 - 0.5f)));
-    int iy1 = std::min(sy, std::max(0, (int)std::ceil(fy1 - 0.5f)));
-    if (ix1 > ix0 && iy1 > iy0)
-      out.append(RectI(ix0, iy0, ix1, iy1));
+  int sx = (int)screenSize[0], sy = (int)screenSize[1];
+  constexpr size_t MaxRects = 256;
+
+  auto buildRects = [&](int block, List<RectI>& rects) -> size_t {
+    int bw = (w + block - 1) / block, bh = (h + block - 1) / block;
+    List<uint8_t> visible((size_t)bw * bh, 0);
+    for (int by = 0; by < bh; ++by)
+      for (int bx = 0; bx < bw; ++bx) {
+        int tx0 = bx * block, tx1 = std::min(w, tx0 + block);
+        int ty0 = by * block, ty1 = std::min(h, ty0 + block);
+        bool anyVisible = false;
+        for (int cy = ty0; cy < ty1 && !anyVisible; ++cy)
+          for (int cx = tx0; cx < tx1; ++cx)
+            if (!covered[(size_t)cy * w + cx]) {
+              anyVisible = true;
+              break;
+            }
+        visible[(size_t)by * bw + bx] = anyVisible ? 1 : 0;
+      }
+
+    struct Run { int x0, x1, y0, y1; };
+    List<Run> open, finished;
+    for (int cy = 0; cy < bh; ++cy) {
+      List<Run> current;
+      for (int cx = 0; cx < bw;) {
+        if (!visible[(size_t)cy * bw + cx]) { ++cx; continue; }
+        int start = cx;
+        while (cx < bw && visible[(size_t)cy * bw + cx]) ++cx;
+        current.append({start, cx, cy, cy + 1});
+      }
+      List<Run> nextOpen;
+      for (auto const& run : current) {
+        bool merged = false;
+        for (auto& o : open) {
+          if (o.x0 == run.x0 && o.x1 == run.x1 && o.y1 == cy) {
+            o.y1 = cy + 1;
+            nextOpen.append(o);
+            o.x0 = o.x1 = 0; // consumed
+            merged = true;
+            break;
+          }
+        }
+        if (!merged)
+          nextOpen.append(run);
+      }
+      for (auto const& o : open)
+        if (o.x1 != 0)
+          finished.append(o);
+      open = std::move(nextOpen);
+    }
+    for (auto const& o : open)
+      finished.append(o);
+
+    if (finished.size() > MaxRects)
+      return finished.size();
+
+    for (auto const& run : finished) {
+      float fx0 = tileMinScreen[0] + (float)(run.x0 * block) * scale;
+      float fx1 = tileMinScreen[0] + (float)std::min(w, run.x1 * block) * scale;
+      float fy0 = tileMinScreen[1] + (float)(run.y0 * block) * scale;
+      float fy1 = tileMinScreen[1] + (float)std::min(h, run.y1 * block) * scale;
+      // Pixels whose centers lie inside [f0, f1). Rectangles touch without gaps or overlap, so no strip
+      // of parallax is skipped between rows with a different terrain profile. Opaque tiles are drawn
+      // over their own cells later using the same transformation, so no margin is needed.
+      int ix0 = std::min(sx, std::max(0, (int)std::ceil(fx0 - 0.5f)));
+      int ix1 = std::min(sx, std::max(0, (int)std::ceil(fx1 - 0.5f)));
+      int iy0 = std::min(sy, std::max(0, (int)std::ceil(fy0 - 0.5f)));
+      int iy1 = std::min(sy, std::max(0, (int)std::ceil(fy1 - 0.5f)));
+      if (ix1 > ix0 && iy1 > iy0)
+        rects.append(RectI(ix0, iy0, ix1, iy1));
+    }
+    return finished.size();
+  };
+
+  int maxDim = std::max(w, h);
+  for (int block = 1;; block *= 2) {
+    List<RectI> rects;
+    size_t count = buildRects(block, rects);
+    if (count <= MaxRects && !rects.empty()) {
+      out = std::move(rects);
+      return true;
+    }
+    if (block >= maxDim)
+      return false;
   }
-  return true;
 }
 
 List<RenderPrimitive> TilePainter::mergeLiquidQuads(List<RenderPrimitive> const& primitives) {
