@@ -45,6 +45,8 @@ public:
 
   // Crop parallax quads to the non-transparent part of their images (same picture, less fill).
   void setParallaxTrim(bool trim);
+  // Limit orbiter sprites (Sun excluded) to the screen areas where the sky stays visible.
+  void setOrbiterClip(bool clip);
   void setDebugStats(bool enabled);
   // Largest per-texel colour step (0-255) a debris image may have to be drawn into the reduced-resolution
   // debris buffer; images with harder edges are drawn at full resolution instead.
@@ -83,6 +85,9 @@ private:
       Vec2F const& screenSize,
       List<RectI> const* visibleScreenRects = nullptr);
   void drawOrbiter(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, SkyOrbiter const& orbiter, List<RectI> const* visibleScreenRects = nullptr);
+  void renderOrbiters(List<SkyOrbiter> const& orbiters, float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects);
+  // Coarse rectangular cover of the visible screen areas for glScissor clipping. False when clipping is not useful.
+  bool orbiterClipRects(List<RectI> const* visibleScreenRects, int screenWidth, int screenHeight, List<RectI>& out) const;
 
   // Non-transparent bounds of a parallax image, in texels. Cached per image path.
   struct ParallaxBounds {
@@ -126,6 +131,7 @@ private:
 
   double m_timer;
   bool m_parallaxTrim = true;
+  bool m_orbiterClip = true;
   struct ParallaxPendingQuad {
     TexturePtr texture;
     RectF screen;

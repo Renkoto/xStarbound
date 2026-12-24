@@ -361,6 +361,10 @@ void EnvironmentPainter::setParallaxTrim(bool trim) {
   m_parallaxTrim = trim;
 }
 
+void EnvironmentPainter::setOrbiterClip(bool clip) {
+  m_orbiterClip = clip;
+}
+
 void EnvironmentPainter::checkReloaded() {
   if (m_reloadTracker->pullTriggered()) {
     m_parallaxBounds.clear();
@@ -1003,12 +1007,124 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
   }
 }
 
+// Coarse rectangular cover of the screen areas where the sky stays visible, used as glScissor rects.
+// The cover is a superset, so clipRects only removes pixels that parallax or tiles paint over later.
+bool EnvironmentPainter::orbiterClipRects(List<RectI> const* visibleScreenRects, int screenWidth, int screenHeight, List<RectI>& out) const {
+  if (!visibleScreenRects || visibleScreenRects->empty() || screenWidth <= 0 || screenHeight <= 0)
+    return false;
+
+  double visibleArea = 0.0;
+  for (RectI const& r : *visibleScreenRects) {
+    int x0 = std::max(0, std::min(screenWidth, r.xMin()));
+    int x1 = std::max(0, std::min(screenWidth, r.xMax()));
+    int y0 = std::max(0, std::min(screenHeight, r.yMin()));
+    int y1 = std::max(0, std::min(screenHeight, r.yMax()));
+    if (x1 > x0 && y1 > y0)
+      visibleArea += (double)(x1 - x0) * (double)(y1 - y0);
+  }
+  // Most of the sky is visible: clipping would save little.
+  if (visibleArea <= 0.0 || visibleArea > (double)screenWidth * (double)screenHeight * 0.75)
+    return false;
+
+  unsigned const cell = 48;
+  unsigned cols = (unsigned)((screenWidth + (int)cell - 1) / (int)cell);
+  unsigned rows = (unsigned)((screenHeight + (int)cell - 1) / (int)cell);
+  List<uint8_t> used((size_t)cols * rows, 0);
+  for (RectI const& r : *visibleScreenRects) {
+    int x0 = std::max(0, std::min(screenWidth, r.xMin()));
+    int x1 = std::max(0, std::min(screenWidth, r.xMax()));
+    int y0 = std::max(0, std::min(screenHeight, r.yMin()));
+    int y1 = std::max(0, std::min(screenHeight, r.yMax()));
+    if (x1 <= x0 || y1 <= y0)
+      continue;
+    unsigned cx0 = (unsigned)(x0 / (int)cell), cx1 = (unsigned)((x1 - 1) / (int)cell);
+    unsigned cy0 = (unsigned)(y0 / (int)cell), cy1 = (unsigned)((y1 - 1) / (int)cell);
+    for (unsigned cy = cy0; cy <= cy1; ++cy)
+      for (unsigned cx = cx0; cx <= cx1; ++cx)
+        used[(size_t)cy * cols + cx] = 1;
+  }
+
+  // Merge cells into rectangles: horizontal runs first, then identical runs on consecutive rows.
+  struct Run { unsigned x0, x1, y0, y1; };
+  List<Run> open, finished;
+  for (unsigned cy = 0; cy < rows; ++cy) {
+    List<Run> current;
+    for (unsigned cx = 0; cx < cols;) {
+      if (!used[(size_t)cy * cols + cx]) { ++cx; continue; }
+      unsigned start = cx;
+      while (cx < cols && used[(size_t)cy * cols + cx]) ++cx;
+      current.append({start, cx, cy, cy + 1});
+    }
+    List<Run> nextOpen;
+    for (auto const& run : current) {
+      bool merged = false;
+      for (auto& o : open) {
+        if (o.x0 == run.x0 && o.x1 == run.x1 && o.y1 == cy) {
+          o.y1 = cy + 1;
+          nextOpen.append(o);
+          o.x0 = o.x1 = 0; // consumed
+          merged = true;
+          break;
+        }
+      }
+      if (!merged)
+        nextOpen.append(run);
+    }
+    for (auto const& o : open)
+      if (o.x1 != 0)
+        finished.append(o);
+    open = std::move(nextOpen);
+  }
+  for (auto const& o : open)
+    finished.append(o);
+
+  constexpr size_t MaxClipRects = 16;
+  if (finished.empty() || finished.size() > MaxClipRects)
+    return false;
+
+  for (auto const& run : finished) {
+    int x0 = std::min(screenWidth, (int)(run.x0 * cell));
+    int x1 = std::min(screenWidth, (int)(run.x1 * cell));
+    int y0 = std::min(screenHeight, (int)(run.y0 * cell));
+    int y1 = std::min(screenHeight, (int)(run.y1 * cell));
+    if (x1 > x0 && y1 > y0)
+      out.append(RectI(x0, y0, x1, y1));
+  }
+  return !out.empty();
+}
+
+void EnvironmentPainter::renderOrbiters(List<SkyOrbiter> const& orbiters, float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects) {
+  List<RectI> clipRects;
+  if (!m_orbiterClip || !orbiterClipRects(visibleScreenRects, (int)screenSize[0], (int)screenSize[1], clipRects)) {
+    for (auto const& orbiter : orbiters)
+      drawOrbiter(pixelRatio, screenSize, sky, orbiter, visibleScreenRects);
+    m_renderer->flush();
+    return;
+  }
+
+  for (auto const& orbiter : orbiters) {
+    // The Sun and its rays are already limited to the visible sky area by their own clipping.
+    if (orbiter.type == SkyOrbiterType::Sun) {
+      m_renderer->setScissorRect({});
+      drawOrbiter(pixelRatio, screenSize, sky, orbiter, visibleScreenRects);
+      continue;
+    }
+    List<RectI> single;
+    for (RectI const& rect : clipRects) {
+      m_renderer->setScissorRect(rect);
+      single.clear();
+      single.append(rect);
+      drawOrbiter(pixelRatio, screenSize, sky, orbiter, &single);
+      m_renderer->flush();
+    }
+  }
+  m_renderer->setScissorRect({});
+  m_renderer->flush();
+}
+
 void EnvironmentPainter::renderBackOrbiters(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects) {
   checkReloaded();
-  for (auto const& orbiter : sky.backOrbiters(screenSize / pixelRatio))
-    drawOrbiter(pixelRatio, screenSize, sky, orbiter, visibleScreenRects);
-
-  m_renderer->flush();
+  renderOrbiters(sky.backOrbiters(screenSize / pixelRatio), pixelRatio, screenSize, sky, visibleScreenRects);
 }
 
 void EnvironmentPainter::renderPlanetHorizon(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky) {
@@ -1077,10 +1193,7 @@ void EnvironmentPainter::renderPlanetHorizon(float pixelRatio, Vec2F const& scre
 
 void EnvironmentPainter::renderFrontOrbiters(float pixelRatio, Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects) {
   checkReloaded();
-  for (auto const& orbiter : sky.frontOrbiters(screenSize / pixelRatio))
-    drawOrbiter(pixelRatio, screenSize, sky, orbiter, visibleScreenRects);
-
-  m_renderer->flush();
+  renderOrbiters(sky.frontOrbiters(screenSize / pixelRatio), pixelRatio, screenSize, sky, visibleScreenRects);
 }
 
 void EnvironmentPainter::renderSky(Vec2F const& screenSize, SkyRenderData const& sky, List<RectI> const* visibleScreenRects) {
