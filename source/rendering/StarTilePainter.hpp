@@ -166,7 +166,11 @@ private:
 
   float liquidDrawLevel(float liquidLevel) const;
 
+  // Logs, once per material, solid foreground blocks that are not treated as occluders (gpuTimers only).
+  void logNonOccludingBlock(WorldRenderData const& renderData, Vec2I const& pos);
+
   List<LiquidInfo> m_liquids;
+  HashSet<MaterialId> m_nonOccludingLogged;
 
   bool m_debugStats = false;
   bool m_opaqueSplit = true;

@@ -317,6 +317,17 @@ void TilePainter::renderTerrainChunks(WorldCamera const& camera, TerrainLayer te
   m_renderer->flush();
 }
 
+void TilePainter::logNonOccludingBlock(WorldRenderData const& renderData, Vec2I const& pos) {
+  auto materialDatabase = Root::singleton().materialDatabase();
+  RenderTile const& tile = getRenderTile(renderData, pos);
+  if (!BlockCollisionSet.contains(materialDatabase->materialCollisionKind(tile.foreground)))
+    return;
+  if (!m_nonOccludingLogged.add(tile.foreground))
+    return;
+  Logger::info("Tile occlusion: solid material '{}' does not hide what is behind it (color variant {}, hue {}, mod {})",
+      materialDatabase->materialName(tile.foreground), tile.foregroundColorVariant, tile.foregroundHueShift, tile.foregroundMod);
+}
+
 shared_ptr<TilePainter::TerrainChunk const> TilePainter::getTerrainChunk(WorldRenderData& renderData, Vec2I chunkIndex, TerrainLayerDirectives const& renderDirectives) {
   pair<Vec2I, ChunkHash> chunkKey = {chunkIndex, terrainChunkHash(renderData, chunkIndex)};
   return m_terrainChunkCache.get(chunkKey, [&](auto const&) {
@@ -334,6 +345,8 @@ shared_ptr<TilePainter::TerrainChunk const> TilePainter::getTerrainChunk(WorldRe
         bool midgroundOccludes = this->produceTerrainPrimitives(terrainPrimitives[TerrainLayer::Midground], TerrainLayer::Midground, {x, y}, renderData, renderDirectives.midground, &midgroundOpaque, &opaqueFlags[TerrainLayer::Midground]);
         // A cell fully covered by an opaque solid block hides the background tiles, parallax and sky behind it.
         bool occluded = midgroundOccludes || foregroundOccludes || foregroundOpaque || midgroundOpaque;
+        if (!occluded && m_debugStats)
+          logNonOccludingBlock(renderData, {x, y});
         bool backgroundOpaque = false;
         if (!occluded)
           this->produceTerrainPrimitives(terrainPrimitives[TerrainLayer::Background], TerrainLayer::Background, {x, y}, renderData, renderDirectives.background, &backgroundOpaque, &opaqueFlags[TerrainLayer::Background]);
