@@ -7,6 +7,43 @@
 namespace Star {
 
 size_t const MultiTextureCount = 4;
+GLuint OpenGl20Renderer::s_boundTextureIds[OpenGl20Renderer::CachedTextureUnits] = {};
+unsigned OpenGl20Renderer::s_activeTextureUnit = 0;
+
+void OpenGl20Renderer::bindTexture2D(GLuint id) {
+  unsigned unit = s_activeTextureUnit;
+  if (unit < CachedTextureUnits) {
+    if (s_boundTextureIds[unit] == id)
+      return;
+    s_boundTextureIds[unit] = id;
+  }
+  glBindTexture(GL_TEXTURE_2D, id);
+}
+
+void OpenGl20Renderer::bindTextureUnit(unsigned unit, GLuint id) {
+  if (unit >= CachedTextureUnits) {
+    glActiveTexture(GL_TEXTURE0 + unit);
+    s_activeTextureUnit = unit;
+    glBindTexture(GL_TEXTURE_2D, id);
+    return;
+  }
+  if (s_activeTextureUnit != unit) {
+    glActiveTexture(GL_TEXTURE0 + unit);
+    s_activeTextureUnit = unit;
+  }
+  if (s_boundTextureIds[unit] != id) {
+    glBindTexture(GL_TEXTURE_2D, id);
+    s_boundTextureIds[unit] = id;
+  }
+}
+
+void OpenGl20Renderer::forgetTextureBinding(GLuint id) {
+  if (!id)
+    return;
+  for (unsigned i = 0; i < CachedTextureUnits; ++i)
+    if (s_boundTextureIds[i] == id)
+      s_boundTextureIds[i] = 0;
+}
 
 char const* DefaultVertexShader = R"SHADER(
 #version 110
@@ -99,6 +136,9 @@ OpenGl20Renderer::OpenGl20Renderer() {
 
   m_limitTextureGroupSize = false;
   m_useMultiTexturing = true;
+  for (unsigned i = 0; i < CachedTextureUnits; ++i)
+    s_boundTextureIds[i] = 0;
+  s_activeTextureUnit = 0;
 
   logGlErrorSummary("OpenGL errors during renderer initialization");
 }
@@ -297,7 +337,7 @@ OpenGl20Renderer::GlFrameBuffer::GlFrameBuffer(Json const& fbConfig) : config(fb
     if (tex->textureId == 0)
       throw RendererException("Could not generate OpenGL texture for framebuffer");
 
-    glBindTexture(GL_TEXTURE_2D, tex->glTextureId());
+    bindTexture2D(tex->glTextureId());
     GLenum internalFormat, format, type;
     parseGlTextureFormat(fmtOverride ? fmtOverride : explicitFormat, hdr, alpha, internalFormat, format, type);
     glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, currentSize[0], currentSize[1], 0, format, type, NULL);
@@ -373,7 +413,7 @@ void OpenGl20Renderer::GlFrameBuffer::enableAlt() {
     if (tex->textureId == 0)
       throw RendererException("Could not generate alt OpenGL texture for framebuffer");
 
-    glBindTexture(GL_TEXTURE_2D, tex->glTextureId());
+    bindTexture2D(tex->glTextureId());
     GLenum internalFormat, format, type;
     parseGlTextureFormat(fmtOverride ? fmtOverride : explicitFormat, hdr, alpha, internalFormat, format, type);
     glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, currentSize[0], currentSize[1], 0, format, type, NULL);
@@ -450,7 +490,7 @@ void OpenGl20Renderer::GlFrameBuffer::reallocateTextures() {
     tex->textureSize = currentSize;
     GLenum internalFormat, format, type;
     parseGlTextureFormat(fmtOverride ? fmtOverride : explicitFormat, hdr, alpha, internalFormat, format, type);
-    glBindTexture(GL_TEXTURE_2D, tex->glTextureId());
+    bindTexture2D(tex->glTextureId());
     glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, currentSize[0], currentSize[1], 0, format, type, NULL);
   };
 
@@ -837,7 +877,7 @@ void OpenGl20Renderer::setEffectTexture(String const& textureName, Image const& 
     ptr->textureValue = createGlTexture(image, ptr->textureAddressing, ptr->textureFiltering);
     ptr->uploadedImage = image;
   } else if (!sameImageData(ptr->uploadedImage, image)) {
-    glBindTexture(GL_TEXTURE_2D, ptr->textureValue->textureId);
+    bindTexture2D(ptr->textureValue->textureId);
     ptr->textureValue->textureSize = image.size();
     if (!image.empty())
       uploadTextureImage(image.pixelFormat(), image.size(), image.data());
@@ -861,7 +901,7 @@ void OpenGl20Renderer::setTexture(String const& textureName, Image const& image)
     flushImmediatePrimitives();
     auto& uploaded = m_uploadedImages[textureName];
     if (!sameImageData(uploaded, image)) {
-      glBindTexture(GL_TEXTURE_2D, (*ptr)->textureId);
+      bindTexture2D((*ptr)->textureId);
       (*ptr)->textureSize = image.size();
       if (!image.empty())
         uploadTextureImage(image.pixelFormat(), image.size(), image.data());
@@ -1419,7 +1459,7 @@ GLuint OpenGl20Renderer::GlTextureAtlasSet::createAtlasTexture(Vec2U const& size
   if (glTextureId == 0)
     throw RendererException("Could not generate texture in OpenGL20Renderer::TextureGroup::createAtlasTexture()");
 
-  glBindTexture(GL_TEXTURE_2D, glTextureId);
+  OpenGl20Renderer::bindTexture2D(glTextureId);
 
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -1437,12 +1477,13 @@ GLuint OpenGl20Renderer::GlTextureAtlasSet::createAtlasTexture(Vec2U const& size
 }
 
 void OpenGl20Renderer::GlTextureAtlasSet::destroyAtlasTexture(GLuint const& glTexture) {
+  OpenGl20Renderer::forgetTextureBinding(glTexture);
   glDeleteTextures(1, &glTexture);
 }
 
 void OpenGl20Renderer::GlTextureAtlasSet::copyAtlasPixels(
     GLuint const& glTexture, Vec2U const& bottomLeft, Image const& image) {
-  glBindTexture(GL_TEXTURE_2D, glTexture);
+  OpenGl20Renderer::bindTexture2D(glTexture);
 
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   GLenum format;
@@ -1532,8 +1573,10 @@ void OpenGl20Renderer::GlGroupedTexture::decrementBufferUseCount() {
 }
 
 OpenGl20Renderer::GlLoneTexture::~GlLoneTexture() {
-  if (textureId != 0)
+  if (textureId != 0) {
+    forgetTextureBinding(textureId);
     glDeleteTextures(1, &textureId);
+  }
 }
 
 Vec2U OpenGl20Renderer::GlLoneTexture::size() const {
@@ -1787,7 +1830,7 @@ auto OpenGl20Renderer::createGlTexture(Image const& image, TextureAddressing add
   if (glLoneTexture->textureId == 0)
     throw RendererException("Could not generate texture in OpenGL20Renderer::createGlTexture");
 
-  glBindTexture(GL_TEXTURE_2D, glLoneTexture->textureId);
+  bindTexture2D(glLoneTexture->textureId);
 
   if (addressing == TextureAddressing::Clamp) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -1827,52 +1870,65 @@ void OpenGl20Renderer::renderGlBuffer(GlRenderBuffer const& renderBuffer, Mat3F 
     applyBlendMode(*m_blendModeOverride);
   else if (replace)
     applyBlendMode(BlendMode::Replace);
-  for (auto const& vb : renderBuffer.vertexBuffers) {
-    if (m_vertexTransformUniform != -1)
-      glUniformMatrix3fv(m_vertexTransformUniform, 1, GL_TRUE, transformation.ptr());
 
-    if (m_currentEffect) {
-      if (m_currentEffect->includeVBTextures) {
+  // Effect textures use the units after the per-vertex ones, so they are bound once before the vertex
+  // buffers. The texture cache skips bindings that did not change since the last draw.
+  if (m_currentEffect) {
+    for (auto const& p : m_currentEffect->textures) {
+      if (p.second.textureValue)
+        bindTextureUnit(p.second.textureUnit, p.second.textureValue->textureId);
+    }
+  }
+
+  if (!renderBuffer.vertexBuffers.empty()) {
+    if (m_positionAttribute != -1) glEnableVertexAttribArray(m_positionAttribute);
+    if (m_texCoordAttribute != -1) glEnableVertexAttribArray(m_texCoordAttribute);
+    if (m_texIndexAttribute != -1) glEnableVertexAttribArray(m_texIndexAttribute);
+    if (m_colorAttribute != -1) glEnableVertexAttribArray(m_colorAttribute);
+    if (m_param1Attribute != -1) glEnableVertexAttribArray(m_param1Attribute);
+
+    for (auto const& vb : renderBuffer.vertexBuffers) {
+      if (m_vertexTransformUniform != -1) {
+        float const* matrix = transformation.ptr();
+        bool same = m_hasVertexTransform;
+        if (same) {
+          for (int i = 0; i < 9; ++i)
+            if (m_uploadedVertexTransform[i] != matrix[i]) {
+              same = false;
+              break;
+            }
+        }
+        if (!same) {
+          glUniformMatrix3fv(m_vertexTransformUniform, 1, GL_TRUE, matrix);
+          for (int i = 0; i < 9; ++i)
+            m_uploadedVertexTransform[i] = matrix[i];
+          m_hasVertexTransform = true;
+        }
+      }
+
+      if (m_currentEffect && m_currentEffect->includeVBTextures) {
         for (size_t i = 0; i < std::min(vb.textures.size(), m_textureSizeUniforms.size()); ++i) {
           if (m_textureSizeUniforms[i] != -1)
             glUniform2f(m_textureSizeUniforms[i], vb.textures[i].size[0], vb.textures[i].size[1]);
-          glActiveTexture(GL_TEXTURE0 + i);
-          glBindTexture(GL_TEXTURE_2D, vb.textures[i].texture);
+          bindTextureUnit((unsigned)i, vb.textures[i].texture);
         }
       }
 
-      for (auto const& p : m_currentEffect->textures) {
-        if (p.second.textureValue) {
-          glActiveTexture(GL_TEXTURE0 + p.second.textureUnit);
-          glBindTexture(GL_TEXTURE_2D, p.second.textureValue->textureId);
-        }
-      }
-    }
+      glBindBuffer(GL_ARRAY_BUFFER, vb.vertexBuffer);
 
-    glBindBuffer(GL_ARRAY_BUFFER, vb.vertexBuffer);
+      if (m_positionAttribute != -1)
+        glVertexAttribPointer(m_positionAttribute, 2, GL_FLOAT, GL_FALSE, sizeof(GlRenderVertex), (GLvoid*)offsetof(GlRenderVertex, screenCoordinate));
+      if (m_texCoordAttribute != -1)
+        glVertexAttribPointer(m_texCoordAttribute, 2, GL_FLOAT, GL_FALSE, sizeof(GlRenderVertex), (GLvoid*)offsetof(GlRenderVertex, textureCoordinate));
+      if (m_texIndexAttribute != -1)
+        glVertexAttribPointer(m_texIndexAttribute, 1, GL_FLOAT, GL_FALSE, sizeof(GlRenderVertex), (GLvoid*)offsetof(GlRenderVertex, textureIndex));
+      if (m_colorAttribute != -1)
+        glVertexAttribPointer(m_colorAttribute, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GlRenderVertex), (GLvoid*)offsetof(GlRenderVertex, color));
+      if (m_param1Attribute != -1)
+        glVertexAttribPointer(m_param1Attribute, 1, GL_FLOAT, GL_FALSE, sizeof(GlRenderVertex), (GLvoid*)offsetof(GlRenderVertex, param1));
 
-    if (m_positionAttribute != -1) {
-      glEnableVertexAttribArray(m_positionAttribute);
-      glVertexAttribPointer(m_positionAttribute, 2, GL_FLOAT, GL_FALSE, sizeof(GlRenderVertex), (GLvoid*)offsetof(GlRenderVertex, screenCoordinate));
+      glDrawArrays(GL_TRIANGLES, 0, vb.vertexCount);
     }
-    if (m_texCoordAttribute != -1) {
-      glEnableVertexAttribArray(m_texCoordAttribute);
-      glVertexAttribPointer(m_texCoordAttribute, 2, GL_FLOAT, GL_FALSE, sizeof(GlRenderVertex), (GLvoid*)offsetof(GlRenderVertex, textureCoordinate));
-    }
-    if (m_texIndexAttribute != -1) {
-      glEnableVertexAttribArray(m_texIndexAttribute);
-      glVertexAttribPointer(m_texIndexAttribute, 1, GL_FLOAT, GL_FALSE, sizeof(GlRenderVertex), (GLvoid*)offsetof(GlRenderVertex, textureIndex));
-    }
-    if (m_colorAttribute != -1) {
-      glEnableVertexAttribArray(m_colorAttribute);
-      glVertexAttribPointer(m_colorAttribute, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GlRenderVertex), (GLvoid*)offsetof(GlRenderVertex, color));
-    }
-    if (m_param1Attribute != -1) {
-      glEnableVertexAttribArray(m_param1Attribute);
-      glVertexAttribPointer(m_param1Attribute, 1, GL_FLOAT, GL_FALSE, sizeof(GlRenderVertex), (GLvoid*)offsetof(GlRenderVertex, param1));
-    }
-
-    glDrawArrays(GL_TRIANGLES, 0, vb.vertexCount);
 
     if (m_positionAttribute != -1) glDisableVertexAttribArray(m_positionAttribute);
     if (m_texCoordAttribute != -1) glDisableVertexAttribArray(m_texCoordAttribute);
@@ -1907,6 +1963,8 @@ void OpenGl20Renderer::setupGlUniforms(Effect& effect) {
   m_renderTargetSizeUniform = effect.getUniform("renderTargetSize");
   m_fullScreenSizeUniform = effect.getUniform("fullScreenSize");
   m_vertexTransformUniform = effect.getUniform("vertexTransform");
+  // A different program has its own uniform values, so the last uploaded transform does not apply.
+  m_hasVertexTransform = false;
 
   Vec2U activeSize = currentFrameBufferSize();
   if (m_screenSizeUniform != -1)
