@@ -1708,12 +1708,13 @@ void EnvironmentPainter::renderParallaxLayers(
     m_parallaxStatLayers += parallaxFrameLayers;
     if (++m_parallaxStatFrames >= 300) {
       double screenArea = (double)(screenSize[0] * screenSize[1]);
-      Logger::info("Parallax stats (average per frame over 300 frames): {:.2f} screens of area, {} quads, {} layers",
-          m_parallaxStatArea / 300.0 / screenArea, m_parallaxStatQuads / 300, m_parallaxStatLayers / 300);
+      Logger::info("Parallax stats (average per frame over 300 frames): {:.2f} screens of area, {} quads, {} layers, {} buffer cache hits",
+          m_parallaxStatArea / 300.0 / screenArea, m_parallaxStatQuads / 300, m_parallaxStatLayers / 300, m_parallaxStatCacheHits);
       m_parallaxStatFrames = 0;
       m_parallaxStatArea = 0;
       m_parallaxStatQuads = 0;
       m_parallaxStatLayers = 0;
+      m_parallaxStatCacheHits = 0;
     }
   }
 
@@ -1740,6 +1741,8 @@ void EnvironmentPainter::renderParallaxLayers(
           break;
       }
     }
+    if (same && m_debugStats)
+      ++m_parallaxStatCacheHits;
     if (!same) {
       List<RenderPrimitive> layerPrimitives;
       layerPrimitives.reserve(parallaxFrameQuads);
@@ -1764,7 +1767,8 @@ void EnvironmentPainter::renderParallaxLayers(
               RenderVertex{{quad.screen.xMin(), quad.screen.yMax()}, {quad.uv.xMin(), quad.uv.yMax()}, quad.color, quad.lightMapMultiplier});
         }
       }
-      m_parallaxBuffer = m_renderer->createRenderBuffer();
+      if (!m_parallaxBuffer)
+        m_parallaxBuffer = m_renderer->createRenderBuffer();
       m_parallaxBuffer->set(layerPrimitives);
     }
     if (m_parallaxBuffer && parallaxFrameQuads > 0)

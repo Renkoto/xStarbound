@@ -199,6 +199,7 @@ private:
   double m_parallaxStatArea = 0;
   size_t m_parallaxStatQuads = 0;
   size_t m_parallaxStatLayers = 0;
+  size_t m_parallaxStatCacheHits = 0;
   bool m_debrisHalfRes = false;
   float m_debrisHalfResMinRatio = 1.0f;
   bool m_debrisQuarterRes = false;
