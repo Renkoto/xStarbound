@@ -60,7 +60,25 @@ unsigned WorldPainter::backgroundCacheMarginTiles() const {
   return m_tilePainter ? m_tilePainter->backgroundCacheMarginTiles(m_camera) : 0;
 }
 
+bool WorldPainter::stockWorldShader() {
+  if (!m_stockWorldShader) {
+    // The background cache lights its contents with its own copy of the world shader, so a mod that
+    // replaces or patches that shader would not show on the background.
+    String stockSource = m_assets->assetSource("/rendering/effects/world_tile_cache.config");
+    m_stockWorldShader = true;
+    for (String const path : {"/rendering/effects/world.config", "/rendering/effects/world.vert", "/rendering/effects/world.frag"}) {
+      if (m_assets->assetSource(path) != stockSource || !m_assets->assetPatchSources(path).empty()) {
+        Logger::info("Background tile cache: off, a mod changes '{}'", path);
+        m_stockWorldShader = false;
+        break;
+      }
+    }
+  }
+  return *m_stockWorldShader;
+}
+
 void WorldPainter::invalidateBackgroundCache() {
+  m_stockWorldShader.reset();
   if (m_tilePainter)
     m_tilePainter->invalidateBackgroundCache();
 }
@@ -429,9 +447,9 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   m_tilePainter->setOpaqueSplit(configuration->get("tileOpaqueSplit").optBool().value(true));
   m_tilePainter->setTileTrim(configuration->get("tileTrim").optBool().value(true));
   m_tilePainter->setDarkTrim(configuration->get("darkTrim").optBool().value(true));
-  // Off by default while it is being tested.
-  m_tilePainter->setBackgroundCache(configuration->get("tileBackgroundCache").optBool().value(false) && !fancyLighting
-      && !isFullbright && !colourAdjusted && m_assets->json("/rendering.config:lightMapMultiplier").toFloat() > 0.0f);
+  m_tilePainter->setBackgroundCache(configuration->get("tileBackgroundCache").optBool().value(true) && !fancyLighting
+      && !isFullbright && !colourAdjusted && m_assets->json("/rendering.config:lightMapMultiplier").toFloat() > 0.0f
+      && m_assets->assetExists("/rendering/effects/world_tile_cache.config") && stockWorldShader());
   m_environmentPainter->setOrbiterClip(configuration->get("orbiterClip").optBool().value(true));
   m_environmentPainter->clearParallaxPlan();
   bool parallaxPlanned = el.parallax && !renderData.parallaxLayers.empty() && !fullTileCover;

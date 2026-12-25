@@ -101,6 +101,9 @@ private:
   DrawablePainterPtr m_drawablePainter;
   EnvironmentPainterPtr m_environmentPainter;
   TilePainterPtr m_tilePainter;
+  // Whether the world shader is the stock one. Checked again after the renderer is reloaded.
+  bool stockWorldShader();
+  Maybe<bool> m_stockWorldShader;
 
   Json m_highlightConfig;
   Map<EntityHighlightEffectType, pair<Directives, Directives>> m_highlightDirectives;
