@@ -45,7 +45,8 @@ void TilePainter::flushCaches(String const& liquidDirectives) {
   m_opaqueQuads.clear();
   m_fullbrightPieces.clear();
   m_pieceQuadMasks.clear();
-  m_backgroundCacheKey = BackgroundCacheKey();
+  m_backgroundCacheContents = BackgroundCacheState();
+  m_backgroundCachePrevious = BackgroundCacheState();
   m_backgroundCacheValid = false;
 
   auto& root = Root::singleton();
@@ -119,7 +120,7 @@ void TilePainter::setup(WorldCamera const& camera, WorldRenderData& renderData, 
   m_lastCameraCenter = cameraCenter;
 
   //Kae: Padded by one to fix culling issues with certain tile pieces at chunk borders, such as grass.
-  RectI chunkRange = RectI::integral(RectF(camera.worldTileRect().padded(1)).scaled(1.0f / RenderChunkSize));
+  RectI chunkRange = RectI::integral(RectF(camera.worldTileRect().padded(1 + (int)backgroundCacheMarginTiles(camera))).scaled(1.0f / RenderChunkSize));
 
   size_t chunks = chunkRange.volume();
   m_pendingTerrainChunks.resize(chunks);
@@ -263,46 +264,84 @@ void TilePainter::setTileTrim(bool trim) {
 
 void TilePainter::setBackgroundCache(bool enabled) {
   if (!enabled) {
-    m_backgroundCacheKey = BackgroundCacheKey();
+    m_backgroundCacheContents = BackgroundCacheState();
+    m_backgroundCachePrevious = BackgroundCacheState();
     m_backgroundCacheValid = false;
   }
   m_backgroundCache = enabled;
 }
 
-bool TilePainter::BackgroundCacheKey::matches(BackgroundCacheKey const& other) const {
-  // A hundredth of a pixel of camera drift does not change which texels nearest sampling picks.
-  return abs(origin[0] - other.origin[0]) < 0.01f && abs(origin[1] - other.origin[1]) < 0.01f
-      && scale == other.scale && screenSize == other.screenSize && chunks == other.chunks;
+unsigned TilePainter::backgroundCacheMarginTiles(WorldCamera const& camera) const {
+  if (!m_backgroundCache)
+    return 0;
+  return (unsigned)ceil((float)BackgroundCacheMargin / (TilePixels * camera.pixelRatio()));
 }
 
 bool TilePainter::renderCachedBackground(WorldCamera const& camera, RectI const& visibleTiles, Mat3F const& transformation) {
-  BackgroundCacheKey key;
-  key.scale = TilePixels * camera.pixelRatio();
-  key.origin = camera.tileMinScreen() - Vec2F(camera.worldTileRect().min()) * key.scale;
-  key.screenSize = camera.screenSize();
+  BackgroundCacheState frame;
+  frame.scale = TilePixels * camera.pixelRatio();
+  frame.origin = camera.tileMinScreen() - Vec2F(camera.worldTileRect().min()) * frame.scale;
+  frame.screenSize = camera.screenSize();
   for (auto const& chunk : m_pendingTerrainChunks) {
-    if (!chunk->tileRect.intersects(visibleTiles, false))
-      continue;
-    if (chunk->fullbrightBackground) {
+    if (chunk->tileRect.intersects(visibleTiles, false))
+      frame.chunks.append(chunk);
+  }
+  if (m_backgroundCacheAge < BackgroundCacheMinFrames)
+    ++m_backgroundCacheAge;
+
+  // The camera moves in whole screen pixels, so a shifted copy of the buffer is exact.
+  auto usable = [&](BackgroundCacheState const& contents) {
+    Vec2F delta = frame.origin - contents.origin;
+    if (frame.scale != contents.scale || frame.screenSize != contents.screenSize)
+      return false;
+    for (int i = 0; i < 2; ++i)
+      if (abs(delta[i]) > BackgroundCacheMargin || abs(delta[i] - round(delta[i])) > 0.05f)
+        return false;
+    for (auto const& chunk : frame.chunks)
+      if (!contents.chunks.contains(chunk))
+        return false;
+    return true;
+  };
+
+  bool rebuild = !m_backgroundCacheValid || !usable(m_backgroundCacheContents);
+  if (rebuild) {
+    // Zooming, fast travel or tiles changing every frame would redraw the larger buffer every frame,
+    // which costs more than drawing directly, so wait until the view holds still in that case.
+    BackgroundCacheState const& previous = m_backgroundCachePrevious;
+    bool still = frame.scale == previous.scale && frame.screenSize == previous.screenSize
+        && abs(frame.origin[0] - previous.origin[0]) < 0.01f && abs(frame.origin[1] - previous.origin[1]) < 0.01f
+        && frame.chunks == previous.chunks;
+    bool worthIt = still || (m_backgroundCacheAge >= BackgroundCacheMinFrames && frame.scale == previous.scale);
+    m_backgroundCachePrevious = frame;
+    if (!worthIt) {
       m_backgroundCacheValid = false;
       return false;
     }
-    key.chunks.append(chunk);
-  }
-
-  bool stable = m_backgroundCacheKey.matches(key);
-  if (!stable) {
-    // While the camera moves the cache would be rebuilt every frame, so wait until it holds still.
-    m_backgroundCacheKey = std::move(key);
-    m_backgroundCacheValid = false;
-    return false;
+  } else {
+    m_backgroundCachePrevious = frame;
   }
 
   String previousEffect = m_renderer->currentEffectName();
   if (previousEffect != "world")
     return false;
 
-  if (!m_backgroundCacheValid) {
+  float margin = BackgroundCacheMargin;
+  Vec2F cacheSize = Vec2F(frame.screenSize) + Vec2F::filled(2 * margin);
+
+  if (rebuild) {
+    BackgroundCacheState contents = frame;
+    contents.chunks.clear();
+    RectI cachedTiles = camera.worldTileRect().padded(1 + (int)backgroundCacheMarginTiles(camera));
+    for (auto const& chunk : m_pendingTerrainChunks) {
+      if (!chunk->tileRect.intersects(cachedTiles, false))
+        continue;
+      if (chunk->fullbrightBackground) {
+        m_backgroundCacheValid = false;
+        return false;
+      }
+      contents.chunks.append(chunk);
+    }
+
     m_renderer->flush();
     if (!m_renderer->copyEffectState("world", "world_tile_cache")
         || !m_renderer->clearFrameBuffer("tileCache")
@@ -311,13 +350,15 @@ bool TilePainter::renderCachedBackground(WorldCamera const& camera, RectI const&
     m_renderer->setEffectParameter("lightMapEnabled", false);
 
     Map<QuadZLevel, List<TerrainLayerBuffer>> zOrderBuffers;
-    for (auto const& chunk : m_backgroundCacheKey.chunks) {
+    for (auto const& chunk : contents.chunks) {
       for (auto const& pair : chunk->backgroundExtraLayers)
         zOrderBuffers[pair.first].appendAll(pair.second);
       for (auto const& block : chunk->backgroundBlocks)
         for (auto const& pair : block.layers)
           zOrderBuffers[pair.first].appendAll(pair.second);
     }
+    Mat3F cacheTransformation = transformation;
+    cacheTransformation.translate(Vec2F::filled(margin));
     for (auto const& pair : zOrderBuffers) {
       for (int pass = 0; pass < 2; ++pass) {
         bool replace = (pass == 0);
@@ -325,19 +366,26 @@ bool TilePainter::renderCachedBackground(WorldCamera const& camera, RectI const&
         m_renderer->setBlendModeOverride(replace ? Maybe<BlendMode>() : Maybe<BlendMode>(BlendMode::AlphaAccumulate));
         for (auto const& entry : pair.second)
           if (entry.opaque == replace && entry.buffer)
-            m_renderer->renderBuffer(entry.buffer, transformation, replace);
+            m_renderer->renderBuffer(entry.buffer, cacheTransformation, replace);
       }
     }
     m_renderer->setBlendModeOverride({});
     m_renderer->flush();
     m_renderer->switchEffectConfig(previousEffect);
+    m_backgroundCacheContents = std::move(contents);
     m_backgroundCacheValid = true;
+    m_backgroundCacheAge = 0;
   }
+
+  Vec2F delta = frame.origin - m_backgroundCacheContents.origin;
+  delta = Vec2F(round(delta[0]), round(delta[1]));
 
   m_renderer->flush();
   if (!m_renderer->copyEffectState("world", "tile_cache_composite")
       || !m_renderer->switchEffectConfig("tile_cache_composite"))
     return false;
+  m_renderer->setEffectParameter("cacheScale", Vec2F(frame.screenSize[0] / cacheSize[0], frame.screenSize[1] / cacheSize[1]));
+  m_renderer->setEffectParameter("cacheOffset", Vec2F((margin - delta[0]) / cacheSize[0], (margin - delta[1]) / cacheSize[1]));
   m_renderer->render(RenderQuad(
       TexturePtr{},
       RenderVertex{Vec2F(-1.0f, -1.0f), Vec2F(0.0f, 0.0f), Vec4B::filled(255), 0.0f},

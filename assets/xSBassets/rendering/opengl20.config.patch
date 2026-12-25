@@ -26,6 +26,8 @@
     },
     "tileCache" : {
       "sizeMode" : "screen",
+      // Extra pixels on every side, so the camera can move without redrawing. See TilePainter.
+      "sizeMargin" : 128,
       "format" : "RGBA8",
       "clear" : false,
       "clearColor" : [0.0, 0.0, 0.0, 0.0],

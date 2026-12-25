@@ -207,6 +207,8 @@ private:
     SizeMode sizeMode = SizeMode::Screen;
     unsigned sizeDiv = 1;
     unsigned sizeMul = 1;
+    // Extra pixels added on every side of a screen sized buffer.
+    unsigned sizeMargin = 0;
     Maybe<Vec2U> overrideSize;
     Vec2U currentSize = Vec2U(256, 256);
     bool alpha = false;

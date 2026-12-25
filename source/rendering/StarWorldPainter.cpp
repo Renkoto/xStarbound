@@ -56,6 +56,10 @@ WorldCamera& WorldPainter::camera() {
   return m_camera;
 }
 
+unsigned WorldPainter::backgroundCacheMarginTiles() const {
+  return m_tilePainter ? m_tilePainter->backgroundCacheMarginTiles(m_camera) : 0;
+}
+
 void WorldPainter::update(float dt) {
   m_environmentPainter->update(dt);
 }

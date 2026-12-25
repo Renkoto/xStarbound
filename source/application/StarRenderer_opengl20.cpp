@@ -267,6 +267,7 @@ OpenGl20Renderer::GlFrameBuffer::GlFrameBuffer(Json const& fbConfig) : config(fb
   attachmentConfigs = config.getArray("attachments", {});
   sizeDiv = max<unsigned>(1, config.getUInt("sizeDiv", 1));
   sizeMul = max<unsigned>(1, config.getUInt("sizeMul", 1));
+  sizeMargin = config.getUInt("sizeMargin", 0);
   alpha = config.getBool("alpha", false) || (explicitFormat && explicitFormat->toUpper().beginsWith("RGBA"));
   if (auto hdrJson = config.opt("hdr")) {
     if (hdrJson->isType(Json::Type::Bool))
@@ -520,7 +521,8 @@ Vec2U OpenGl20Renderer::targetFrameBufferSize(GlFrameBuffer const& fb) const {
     return *fb.overrideSize;
   if (fb.sizeMode == GlFrameBuffer::SizeMode::TileGrid)
     return Vec2U(max<unsigned>(1, m_tileGridSize[0] * fb.sizeMul), max<unsigned>(1, m_tileGridSize[1] * fb.sizeMul));
-  return Vec2U(max<unsigned>(1, m_screenSize[0] / fb.sizeDiv), max<unsigned>(1, m_screenSize[1] / fb.sizeDiv));
+  return Vec2U(max<unsigned>(1, m_screenSize[0] / fb.sizeDiv), max<unsigned>(1, m_screenSize[1] / fb.sizeDiv))
+      + Vec2U::filled(2 * fb.sizeMargin);
 }
 
 void OpenGl20Renderer::updateFrameBufferSizes() {

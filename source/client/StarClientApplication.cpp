@@ -523,7 +523,7 @@ void ClientApplication::render() {
       m_worldPainter->setSkyOcclusion(!hasActivePostProcessLayers(RenderStage::PreWorld));
       renderer->switchEffectConfig("world");
       auto clientStart = totalStart;
-      worldClient->render(m_renderData, TilePainter::BorderTileSize);
+      worldClient->render(m_renderData, TilePainter::BorderTileSize + m_worldPainter->backgroundCacheMarginTiles());
       LogMap::set("client_render_world_client", strf(u8"{:05d}\u00b5s", Time::monotonicMicroseconds() - clientStart));
 
       auto paintStart = Time::monotonicMicroseconds();

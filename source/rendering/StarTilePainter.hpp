@@ -66,9 +66,12 @@ public:
   void setOpaqueSplit(bool split);
   // Crop terrain tile quads to their non-transparent texels (default true). Toggling clears cached terrain chunks.
   void setTileTrim(bool trim);
-  // Draw the background tiles once into an offscreen buffer and reuse it while the camera and the
-  // visible chunks stay the same. Only valid with classic lighting and no colour adjustments.
+  // Draw the background tiles once into an offscreen buffer and reuse it while the visible chunks stay
+  // the same and the camera stays within the margin. Only valid with classic lighting and no colour
+  // adjustments.
   void setBackgroundCache(bool enabled);
+  // Tiles around the screen that the cache draws, and so must be present in the render data.
+  unsigned backgroundCacheMarginTiles(WorldCamera const& camera) const;
   // Skip drawing background walls in fully dark cells (default true).
   void setDarkTrim(bool trim);
 
@@ -241,17 +244,21 @@ private:
   bool m_tileTrim = true;
   bool m_backgroundCache = false;
   bool m_buildingFullbrightBackground = false;
-  // Camera and chunks the cache buffer was drawn for (or seen in the previous frame).
-  struct BackgroundCacheKey {
+  // Must match sizeMargin of the tileCache frame buffer.
+  static unsigned const BackgroundCacheMargin = 128;
+  // A redraw is only worth it if the previous one lasted at least this many frames.
+  static unsigned const BackgroundCacheMinFrames = 4;
+  // Camera position and chunks, either of the cache buffer contents or of the previous frame.
+  struct BackgroundCacheState {
     Vec2F origin;
     float scale = 0.0f;
     Vec2U screenSize;
     List<shared_ptr<TerrainChunk const>> chunks;
-
-    bool matches(BackgroundCacheKey const& other) const;
   };
-  BackgroundCacheKey m_backgroundCacheKey;
+  BackgroundCacheState m_backgroundCacheContents;
+  BackgroundCacheState m_backgroundCachePrevious;
   bool m_backgroundCacheValid = false;
+  unsigned m_backgroundCacheAge = BackgroundCacheMinFrames;
   bool m_backgroundCacheLogged = false;
   bool m_darkTrim = true;
   size_t m_liquidStatFrames = 0;
