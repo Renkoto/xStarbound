@@ -807,6 +807,8 @@ void ClientApplication::renderReload() {
     }
   }
   renderer->loadConfig(rendererConfig);
+  if (m_worldPainter)
+    m_worldPainter->invalidateBackgroundCache();
 
   loadEffectConfig("world");
   // Used to draw the space debris and large soft particles at reduced resolution. If these fail to

@@ -52,6 +52,7 @@ public:
   WorldCamera& camera();
   // Extra tiles around the screen that the render data needs for the background cache.
   unsigned backgroundCacheMarginTiles() const;
+  void invalidateBackgroundCache();
 
   void update(float dt);
   void render(WorldRenderData& renderData, function<void()> lightWaiter, Maybe<Vec3F> const& lightMultiplier = {},

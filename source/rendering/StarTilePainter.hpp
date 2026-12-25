@@ -70,6 +70,8 @@ public:
   // the same and the camera stays within the margin. Only valid with classic lighting and no colour
   // adjustments.
   void setBackgroundCache(bool enabled);
+  // For when the renderer recreates its frame buffers, which loses the cache contents.
+  void invalidateBackgroundCache();
   // Tiles around the screen that the cache draws, and so must be present in the render data.
   unsigned backgroundCacheMarginTiles(WorldCamera const& camera) const;
   // Skip drawing background walls in fully dark cells (default true).

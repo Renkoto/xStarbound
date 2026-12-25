@@ -271,6 +271,10 @@ void TilePainter::setBackgroundCache(bool enabled) {
   m_backgroundCache = enabled;
 }
 
+void TilePainter::invalidateBackgroundCache() {
+  m_backgroundCacheValid = false;
+}
+
 unsigned TilePainter::backgroundCacheMarginTiles(WorldCamera const& camera) const {
   if (!m_backgroundCache)
     return 0;
