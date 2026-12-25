@@ -418,6 +418,17 @@ void EnvironmentPainter::setParallaxTrim(bool trim) {
   m_parallaxTrim = trim;
 }
 
+void EnvironmentPainter::setParallaxBufferCache(bool enabled) {
+  if (enabled != m_parallaxBufferCache)
+    invalidateParallaxCache();
+  m_parallaxBufferCache = enabled;
+}
+
+void EnvironmentPainter::invalidateParallaxCache() {
+  m_parallaxBuffer.reset();
+  m_parallaxBufferQuads.clear();
+}
+
 void EnvironmentPainter::setOrbiterClip(bool clip) {
   m_orbiterClip = clip;
 }
@@ -428,6 +439,7 @@ void EnvironmentPainter::checkReloaded() {
     m_parallaxCells.clear();
     m_parallaxOpaque.clear();
     m_debrisSplit.clear();
+    invalidateParallaxCache();
   }
 }
 
@@ -1684,16 +1696,9 @@ void EnvironmentPainter::renderParallaxLayers(
   size_t parallaxFrameLayers = m_parallaxPlanLayers;
 
   for (auto& layer : m_parallaxPlan) {
-    if (gpuTimers)
-      m_renderer->gpuTimerMark(layer.timerName);
     for (auto& quad : layer.visible) {
       parallaxFrameQuads++;
       parallaxFrameArea += (double)(quad.screen.xMax() - quad.screen.xMin()) * (double)(quad.screen.yMax() - quad.screen.yMin());
-      primitives.emplace_back(std::in_place_type_t<RenderQuad>(), std::move(quad.texture),
-          RenderVertex{quad.screen.min(), quad.uv.min(), quad.color, quad.lightMapMultiplier},
-          RenderVertex{{quad.screen.xMax(), quad.screen.yMin()}, {quad.uv.xMax(), quad.uv.yMin()}, quad.color, quad.lightMapMultiplier},
-          RenderVertex{quad.screen.max(), quad.uv.max(), quad.color, quad.lightMapMultiplier},
-          RenderVertex{{quad.screen.xMin(), quad.screen.yMax()}, {quad.uv.xMin(), quad.uv.yMax()}, quad.color, quad.lightMapMultiplier});
     }
   }
 
@@ -1709,6 +1714,74 @@ void EnvironmentPainter::renderParallaxLayers(
       m_parallaxStatArea = 0;
       m_parallaxStatQuads = 0;
       m_parallaxStatLayers = 0;
+    }
+  }
+
+  // Per-layer timers need the quads of each layer sent separately, so the shared buffer is not used then.
+  if (m_parallaxBufferCache && !gpuTimers) {
+    bool same = m_parallaxBuffer && m_parallaxBufferQuads.size() == parallaxFrameQuads;
+    if (same) {
+      size_t index = 0;
+      for (auto const& layer : m_parallaxPlan) {
+        for (auto const& quad : layer.visible) {
+          ParallaxQuadKey const& key = m_parallaxBufferQuads[index++];
+          if (key.texture != quad.texture.get()
+              || key.screenX0 != quad.screen.xMin() || key.screenY0 != quad.screen.yMin()
+              || key.screenX1 != quad.screen.xMax() || key.screenY1 != quad.screen.yMax()
+              || key.uvX0 != quad.uv.xMin() || key.uvY0 != quad.uv.yMin()
+              || key.uvX1 != quad.uv.xMax() || key.uvY1 != quad.uv.yMax()
+              || key.color[0] != quad.color[0] || key.color[1] != quad.color[1] || key.color[2] != quad.color[2] || key.color[3] != quad.color[3]
+              || key.lightMapMultiplier != quad.lightMapMultiplier) {
+            same = false;
+            break;
+          }
+        }
+        if (!same)
+          break;
+      }
+    }
+    if (!same) {
+      List<RenderPrimitive> layerPrimitives;
+      layerPrimitives.reserve(parallaxFrameQuads);
+      m_parallaxBufferQuads.clear();
+      m_parallaxBufferQuads.reserve(parallaxFrameQuads);
+      for (auto& layer : m_parallaxPlan) {
+        for (auto& quad : layer.visible) {
+          ParallaxQuadKey key;
+          key.texture = quad.texture.get();
+          key.screenX0 = quad.screen.xMin(); key.screenY0 = quad.screen.yMin();
+          key.screenX1 = quad.screen.xMax(); key.screenY1 = quad.screen.yMax();
+          key.uvX0 = quad.uv.xMin(); key.uvY0 = quad.uv.yMin();
+          key.uvX1 = quad.uv.xMax(); key.uvY1 = quad.uv.yMax();
+          for (int i = 0; i < 4; ++i)
+            key.color[i] = quad.color[i];
+          key.lightMapMultiplier = quad.lightMapMultiplier;
+          m_parallaxBufferQuads.append(key);
+          layerPrimitives.emplace_back(std::in_place_type_t<RenderQuad>(), std::move(quad.texture),
+              RenderVertex{quad.screen.min(), quad.uv.min(), quad.color, quad.lightMapMultiplier},
+              RenderVertex{{quad.screen.xMax(), quad.screen.yMin()}, {quad.uv.xMax(), quad.uv.yMin()}, quad.color, quad.lightMapMultiplier},
+              RenderVertex{quad.screen.max(), quad.uv.max(), quad.color, quad.lightMapMultiplier},
+              RenderVertex{{quad.screen.xMin(), quad.screen.yMax()}, {quad.uv.xMin(), quad.uv.yMax()}, quad.color, quad.lightMapMultiplier});
+        }
+      }
+      m_parallaxBuffer = m_renderer->createRenderBuffer();
+      m_parallaxBuffer->set(layerPrimitives);
+    }
+    if (m_parallaxBuffer && parallaxFrameQuads > 0)
+      m_renderer->renderBuffer(m_parallaxBuffer, Mat3F::identity());
+    clearParallaxPlan();
+    return;
+  }
+
+  for (auto& layer : m_parallaxPlan) {
+    if (gpuTimers)
+      m_renderer->gpuTimerMark(layer.timerName);
+    for (auto& quad : layer.visible) {
+      primitives.emplace_back(std::in_place_type_t<RenderQuad>(), std::move(quad.texture),
+          RenderVertex{quad.screen.min(), quad.uv.min(), quad.color, quad.lightMapMultiplier},
+          RenderVertex{{quad.screen.xMax(), quad.screen.yMin()}, {quad.uv.xMax(), quad.uv.yMin()}, quad.color, quad.lightMapMultiplier},
+          RenderVertex{quad.screen.max(), quad.uv.max(), quad.color, quad.lightMapMultiplier},
+          RenderVertex{{quad.screen.xMin(), quad.screen.yMax()}, {quad.uv.xMin(), quad.uv.yMax()}, quad.color, quad.lightMapMultiplier});
     }
   }
 

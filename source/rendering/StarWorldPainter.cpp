@@ -81,6 +81,8 @@ void WorldPainter::invalidateBackgroundCache() {
   m_stockWorldShader.reset();
   if (m_tilePainter)
     m_tilePainter->invalidateBackgroundCache();
+  if (m_environmentPainter)
+    m_environmentPainter->invalidateParallaxCache();
 }
 
 void WorldPainter::update(float dt) {
@@ -447,6 +449,7 @@ void WorldPainter::render(WorldRenderData& renderData, function<void()> lightWai
   m_tilePainter->setOpaqueSplit(configuration->get("tileOpaqueSplit").optBool().value(true));
   m_tilePainter->setTileTrim(configuration->get("tileTrim").optBool().value(true));
   m_tilePainter->setDarkTrim(configuration->get("darkTrim").optBool().value(true));
+  m_environmentPainter->setParallaxBufferCache(configuration->get("parallaxBufferCache").optBool().value(true));
   m_tilePainter->setBackgroundCache(configuration->get("tileBackgroundCache").optBool().value(true) && !fancyLighting
       && !isFullbright && !colourAdjusted && m_assets->json("/rendering.config:lightMapMultiplier").toFloat() > 0.0f
       && m_assets->assetExists("/rendering/effects/world_tile_cache.config") && stockWorldShader());
