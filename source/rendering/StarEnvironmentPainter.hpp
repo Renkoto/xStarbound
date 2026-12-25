@@ -161,6 +161,8 @@ private:
     List<ParallaxPendingQuad> visible;
     List<RectI> opaque; // Screen rects (xMin..xMax, yMin..yMax, exclusive) that are fully opaque.
     String timerName;
+    String statName;
+    String statInfo;
   };
   List<ParallaxPendingLayer> m_parallaxPlan;
   List<RectI> m_parallaxOccluders;
@@ -200,6 +202,15 @@ private:
   size_t m_parallaxStatQuads = 0;
   size_t m_parallaxStatLayers = 0;
   size_t m_parallaxStatCacheHits = 0;
+  struct ParallaxLayerAccum {
+    String info;
+    double plannedArea = 0;
+    double visibleArea = 0;
+    size_t plannedQuads = 0;
+    size_t visibleQuads = 0;
+  };
+  HashMap<String, ParallaxLayerAccum> m_parallaxLayerAccums;
+  List<String> m_parallaxLayerOrder;
   bool m_debrisHalfRes = false;
   float m_debrisHalfResMinRatio = 1.0f;
   bool m_debrisQuarterRes = false;

@@ -1383,8 +1383,12 @@ void EnvironmentPainter::planParallaxLayers(
     ++parallaxFrameLayers;
 
     PendingLayer pendingLayer;
-    if (gpuTimers)
-      pendingLayer.timerName = strf("p{}:{}", layerIndex, AssetPath(layer.textures.first()).basePath.rsplit("/", 1).last());
+    if (m_debugStats || gpuTimers) {
+      String name = strf("p{}:{}", layerIndex, AssetPath(layer.textures.first()).basePath.rsplit("/", 1).last());
+      if (gpuTimers)
+        pendingLayer.timerName = name;
+      pendingLayer.statName = name;
+    }
 
     Vec4B drawColor;
     if (layer.unlit || layer.lightMapped)
@@ -1402,6 +1406,10 @@ void EnvironmentPainter::planParallaxLayers(
     if (!texture) continue;
     Vec2F parallaxSize = Vec2F(texture->size());
     Vec2F parallaxPixels = parallaxSize * camera.pixelRatio();
+    if (m_debugStats)
+      pendingLayer.statInfo = strf("{} ({}x{}, alpha {:.2f}, parallax {:.2f}x{:.2f}, repeat {}/{}, {})", first, (int)parallaxSize[0],
+          (int)parallaxSize[1], layer.alpha, layer.parallaxValue[0], layer.parallaxValue[1], layer.repeat[0] ? "yes" : "no",
+          layer.repeat[1] ? "yes" : "no", layer.unlit ? "unlit" : (layer.lightMapped ? "lightMapped" : "lit"));
 
     // texture offset in *screen pixel space*
     Vec2F parallaxOffset = layer.parallaxOffset * camera.pixelRatio();
@@ -1706,10 +1714,35 @@ void EnvironmentPainter::renderParallaxLayers(
     m_parallaxStatArea += parallaxFrameArea;
     m_parallaxStatQuads += parallaxFrameQuads;
     m_parallaxStatLayers += parallaxFrameLayers;
+    for (auto const& layer : m_parallaxPlan) {
+      if (layer.statName.empty())
+        continue;
+      auto& accum = m_parallaxLayerAccums[layer.statName];
+      if (accum.info.empty()) {
+        accum.info = layer.statInfo;
+        m_parallaxLayerOrder.append(layer.statName);
+      }
+      for (auto const& quad : layer.quads) {
+        ++accum.plannedQuads;
+        accum.plannedArea += (double)(quad.screen.xMax() - quad.screen.xMin()) * (double)(quad.screen.yMax() - quad.screen.yMin());
+      }
+      for (auto const& quad : layer.visible) {
+        ++accum.visibleQuads;
+        accum.visibleArea += (double)(quad.screen.xMax() - quad.screen.xMin()) * (double)(quad.screen.yMax() - quad.screen.yMin());
+      }
+    }
     if (++m_parallaxStatFrames >= 300) {
       double screenArea = (double)(screenSize[0] * screenSize[1]);
       Logger::info("Parallax stats (average per frame over 300 frames): {:.2f} screens of area, {} quads, {} layers, {} buffer cache hits",
           m_parallaxStatArea / 300.0 / screenArea, m_parallaxStatQuads / 300, m_parallaxStatLayers / 300, m_parallaxStatCacheHits);
+      for (auto const& name : m_parallaxLayerOrder) {
+        auto const& accum = m_parallaxLayerAccums[name];
+        Logger::info("Parallax layer {}: {:.3f} of {:.3f} screens visible, {:.1f} of {:.1f} quads visible, {}", name,
+            accum.visibleArea / 300.0 / screenArea, accum.plannedArea / 300.0 / screenArea, accum.visibleQuads / 300.0,
+            accum.plannedQuads / 300.0, accum.info);
+      }
+      m_parallaxLayerOrder.clear();
+      m_parallaxLayerAccums.clear();
       m_parallaxStatFrames = 0;
       m_parallaxStatArea = 0;
       m_parallaxStatQuads = 0;
