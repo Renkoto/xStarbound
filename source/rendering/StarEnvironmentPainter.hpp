@@ -45,10 +45,6 @@ public:
 
   // Crop parallax quads to the non-transparent part of their images (same picture, less fill).
   void setParallaxTrim(bool trim);
-  // Reuse the built vertex buffer of the parallax layers while the visible quads stay the same (default true).
-  void setParallaxBufferCache(bool enabled);
-  // For when the renderer or its textures are reloaded, which loses the cache contents.
-  void invalidateParallaxCache();
   // Limit orbiter sprites (Sun excluded) to the screen areas where the sky stays visible.
   void setOrbiterClip(bool clip);
   void setDebugStats(bool enabled);
@@ -168,17 +164,6 @@ private:
   List<RectI> m_parallaxOccluders;
   size_t m_parallaxPlanLayers = 0;
   bool m_parallaxPlanned = false;
-  bool m_parallaxBufferCache = true;
-  // Everything the vertex buffer of the last drawn parallax quads depends on, compared before reusing it.
-  struct ParallaxQuadKey {
-    Texture const* texture = nullptr;
-    float screenX0 = 0, screenY0 = 0, screenX1 = 0, screenY1 = 0;
-    float uvX0 = 0, uvY0 = 0, uvX1 = 0, uvY1 = 0;
-    uint8_t color[4] = {0, 0, 0, 0};
-    float lightMapMultiplier = 0;
-  };
-  List<ParallaxQuadKey> m_parallaxBufferQuads;
-  RenderBufferPtr m_parallaxBuffer;
   bool m_debugStats = false;
   int m_debrisSharpThreshold = 64;
   size_t m_debrisStatFrames = 0;
@@ -201,7 +186,6 @@ private:
   double m_parallaxStatArea = 0;
   size_t m_parallaxStatQuads = 0;
   size_t m_parallaxStatLayers = 0;
-  size_t m_parallaxStatCacheHits = 0;
   struct ParallaxLayerAccum {
     String info;
     double plannedArea = 0;
