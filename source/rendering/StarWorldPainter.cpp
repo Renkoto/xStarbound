@@ -24,8 +24,6 @@ WorldPainter::WorldPainter() {
   for (auto p : m_highlightConfig.get("highlightDirectives").iterateObject())
     m_highlightDirectives.set(EntityHighlightEffectTypeNames.getLeft(p.first), {p.second.getString("underlay", ""), p.second.getString("overlay", "")});
 
-  m_highlightOverlayEnabled = Root::singleton().configuration()->get("highlightOverlay").optBool().value(true);
-
   m_entityBarOffset = jsonToVec2F(m_assets->json("/rendering.config:entityBarOffset"));
   m_entityBarSpacing = jsonToVec2F(m_assets->json("/rendering.config:entityBarSpacing"));
   m_entityBarSize = jsonToVec2F(m_assets->json("/rendering.config:entityBarSize"));
@@ -1063,7 +1061,7 @@ void WorldPainter::drawEntityLayer(List<Drawable> drawables, EntityHighlightEffe
     auto overlayDirectives = highlightEffect.overrideOverlayDirectives ? *(highlightEffect.overrideOverlayDirectives) : Directives();
     for (auto& d : drawables) {
       drawDrawable(d);
-      if (m_highlightOverlayEnabled && !overlayDirectives.empty() && d.isImage()) {
+      if (!overlayDirectives.empty() && d.isImage()) {
         auto overlayDrawable = Drawable(d);
         overlayDrawable.imagePart().addDirectives(overlayDirectives, true);
         drawDrawable(std::move(overlayDrawable));
@@ -1088,7 +1086,7 @@ void WorldPainter::drawEntityLayer(List<Drawable> drawables, EntityHighlightEffe
     auto overlayDirectives = m_highlightDirectives[highlightEffect.type].second;
     for (auto& d : drawables) {
       drawDrawable(d);
-      if (m_highlightOverlayEnabled && !overlayDirectives.empty() && d.isImage()) {
+      if (!overlayDirectives.empty() && d.isImage()) {
         auto overlayDrawable = Drawable(d);
         overlayDrawable.fullbright = true;
         overlayDrawable.color = Color::rgbaf(1, 1, 1, highlightEffect.level);
