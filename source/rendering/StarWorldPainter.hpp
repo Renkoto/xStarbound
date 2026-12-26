@@ -107,6 +107,7 @@ private:
 
   Json m_highlightConfig;
   Map<EntityHighlightEffectType, pair<Directives, Directives>> m_highlightDirectives;
+  bool m_highlightOverlayEnabled = true;
 
   Vec2F m_entityBarOffset;
   Vec2F m_entityBarSpacing;
