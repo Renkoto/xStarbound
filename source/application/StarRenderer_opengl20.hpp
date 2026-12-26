@@ -266,18 +266,6 @@ private:
 
   void renderGlBuffer(GlRenderBuffer const& renderBuffer, Mat3F const& transformation, bool replace = false);
 
-  // Texture unit bindings already set in this context, so unchanged ones are not bound again between draws.
-  static unsigned const CachedTextureUnits = 32;
-  static GLuint s_boundTextureIds[CachedTextureUnits];
-  static unsigned s_activeTextureUnit;
-  static void bindTexture2D(GLuint id);
-  static void bindTextureUnit(unsigned unit, GLuint id);
-  static void forgetTextureBinding(GLuint id);
-
-  // Vertex transform last uploaded to the current effect program.
-  bool m_hasVertexTransform = false;
-  float m_uploadedVertexTransform[9] = {};
-
   void setupGlUniforms(Effect& effect);
   void applyBlendMode(BlendMode mode);
   void updateFrameBufferSizes();
