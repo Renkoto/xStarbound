@@ -1,6 +1,10 @@
 #include "StarSignalHandler.hpp"
 
+#include "StarLogging.hpp"
+
 #include <signal.h>
+#include <dlfcn.h>
+#include <cstdint>
 
 namespace Star {
 
@@ -19,10 +23,15 @@ struct SignalHandlerImpl {
   void setHandleFatal(bool b) {
     handlingFatal = b;
     if (handlingFatal) {
-      signal(SIGSEGV, handleFatal);
-      signal(SIGILL, handleFatal);
-      signal(SIGFPE, handleFatal);
-      signal(SIGBUS, handleFatal);
+      // SA_SIGINFO gives the address of the faulting instruction, which the plain backtrace loses.
+      struct sigaction action = {};
+      action.sa_sigaction = handleFatal;
+      action.sa_flags = SA_SIGINFO;
+      sigemptyset(&action.sa_mask);
+      sigaction(SIGSEGV, &action, nullptr);
+      sigaction(SIGILL, &action, nullptr);
+      sigaction(SIGFPE, &action, nullptr);
+      sigaction(SIGBUS, &action, nullptr);
     } else {
       signal(SIGSEGV, SIG_DFL);
       signal(SIGILL, SIG_DFL);
@@ -39,7 +48,19 @@ struct SignalHandlerImpl {
       signal(SIGINT, SIG_DFL);
   }
 
-  static void handleFatal(int signum) {
+  static void handleFatal(int signum, siginfo_t* info, void*) {
+    // For SIGILL and SIGFPE si_addr is the faulting instruction; for SIGSEGV and SIGBUS it is the accessed address.
+    void* faultAddress = info ? info->si_addr : nullptr;
+    if (faultAddress) {
+      Dl_info dl = {};
+      if (signum == SIGILL && dladdr(faultAddress, &dl) && dl.dli_fbase) {
+        Logger::error("Fault at {} in {} (module offset {:#x}), nearest symbol {} + {:#x}",
+            faultAddress, dl.dli_fname ? dl.dli_fname : "?", (unsigned long long)((uintptr_t)faultAddress - (uintptr_t)dl.dli_fbase),
+            dl.dli_sname ? dl.dli_sname : "?", dl.dli_saddr ? (unsigned long long)((uintptr_t)faultAddress - (uintptr_t)dl.dli_saddr) : 0ull);
+      } else {
+        Logger::error("Fault address {}", faultAddress);
+      }
+    }
     if (signum == SIGSEGV)
       fatalError("Segfault Encountered!", true);
     else if (signum == SIGILL)

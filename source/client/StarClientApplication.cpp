@@ -482,6 +482,8 @@ void ClientApplication::render() {
   auto config = m_root->configuration();
   auto assets = m_root->assets();
   auto& renderer = Application::renderer();
+  bool gpuTimers = config->get("gpuTimers").optBool().value(false);
+  auto gpuMark = [&](char const* name) { if (gpuTimers) renderer->gpuTimerMark(name); };
 
   renderer->switchEffectConfig("interface");
 
@@ -510,6 +512,7 @@ void ClientApplication::render() {
       // marks the world buffer as shown so the interface effect does not copy anything over.
       renderer->setWorldDirectToScreen(true);
       renderer->switchEffectConfig("world");
+      gpuMark("postWorld");
     } else if (worldClient) {
       auto totalStart = Time::monotonicMicroseconds();
       // Without an active post-process layer nothing reads the world frame buffer, so draw the world
@@ -530,9 +533,12 @@ void ClientApplication::render() {
       LogMap::set("client_render_world_painter", strf(u8"{:05d}\u00b5s", Time::monotonicMicroseconds() - paintStart));
       LogMap::set("client_render_world_total", strf(u8"{:05d}\u00b5s", Time::monotonicMicroseconds() - totalStart));
 
+      gpuMark("postWorld");
       runRenderStage(RenderStage::PostWorld);
     }
+    gpuMark("blit");
     renderer->switchEffectConfig("interface");
+    gpuMark("ui");
     auto start = Time::monotonicMicroseconds();
     m_mainInterface->renderInWorldElements();
     m_mainInterface->render();
@@ -542,6 +548,7 @@ void ClientApplication::render() {
 
   if (!m_errorScreen->accepted())
     m_errorScreen->render(m_state == MainAppState::ModsWarning || m_state == MainAppState::Error);
+  gpuMark("");
 }
 
 static char const* const PostProcessGroupsRoot = "postProcessGroups";

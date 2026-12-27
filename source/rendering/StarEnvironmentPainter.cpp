@@ -402,6 +402,10 @@ void EnvironmentPainter::setDebrisHalfRes(bool enabled, float minRatio, bool qua
   m_debrisEighthResMinRatio = eighthMinRatio;
 }
 
+void EnvironmentPainter::setDebugStats(bool enabled) {
+  m_debugStats = enabled;
+}
+
 void EnvironmentPainter::setDebrisSharpThreshold(int threshold) {
   threshold = std::max(1, std::min(255, threshold));
   if (threshold != m_debrisSharpThreshold) {
@@ -502,6 +506,7 @@ EnvironmentPainter::DebrisCellSplit EnvironmentPainter::debrisCellSplit(String c
     List<uint8_t> used(cols * rows, 0);
     List<uint8_t> hard(cols * rows, 0);
     uint8_t const* data = image->data();
+    size_t nonzeroTexels = 0, opaqueTexels = 0, hardSteps = 0;
     auto premul = [&](unsigned x, unsigned y, int out[4]) {
       uint8_t const* px = data + ((size_t)y * width + x) * 4;
       out[0] = px[0] * px[3] / 255;
@@ -527,6 +532,7 @@ EnvironmentPainter::DebrisCellSplit EnvironmentPainter::debrisCellSplit(String c
           for (int c = 0; c < 4; ++c)
             diff = std::max(diff, std::abs(a[c] - b[c]));
           if (diff > m_debrisSharpThreshold) {
+            ++hardSteps;
             hard[(y / cell) * cols + x / cell] = 1;
             hard[(ny / cell) * cols + nx / cell] = 1;
           }
@@ -534,6 +540,9 @@ EnvironmentPainter::DebrisCellSplit EnvironmentPainter::debrisCellSplit(String c
 
         if (row[x * 4 + 3] == 0)
           continue;
+        ++nonzeroTexels;
+        if (row[x * 4 + 3] == 255)
+          ++opaqueTexels;
         // Mark the cell of this texel and any neighbour cell within the filtering margin.
         unsigned cx0 = (x >= margin ? x - margin : 0) / cell, cx1 = std::min(width - 1, x + margin) / cell;
         unsigned cy0 = (y >= margin ? y - margin : 0) / cell, cy1 = std::min(height - 1, y + margin) / cell;
@@ -545,13 +554,14 @@ EnvironmentPainter::DebrisCellSplit EnvironmentPainter::debrisCellSplit(String c
 
     // Cells with hard steps are drawn at full resolution, the rest in the reduced buffer.
     List<uint8_t> softCells(cols * rows, 0), sharpCells(cols * rows, 0);
-    size_t usedCount = 0;
+    size_t usedCount = 0, sharpCount = 0;
     for (size_t i = 0; i < used.size(); ++i) {
       if (!used[i])
         continue;
       ++usedCount;
       if (hard[i]) {
         sharpCells[i] = 1;
+        ++sharpCount;
       } else {
         softCells[i] = 1;
       }
@@ -579,6 +589,13 @@ EnvironmentPainter::DebrisCellSplit EnvironmentPainter::debrisCellSplit(String c
       }
     }
 
+    if (m_debugStats)
+      Logger::info("Debris image '{}': {}x{}, {:.1f}% non-transparent, {:.1f}% fully opaque, {:.1f}% of 16px cells in use, "
+          "{:.1f}% of them with hard edges ({} texel steps over {}), {}",
+          imageName, width, height, 100.0 * nonzeroTexels / ((double)width * height),
+          100.0 * opaqueTexels / ((double)width * height), 100.0 * usedCount / ((double)cols * rows),
+          usedCount ? 100.0 * sharpCount / usedCount : 0.0, hardSteps, m_debrisSharpThreshold,
+          result.wholeSharp ? "drawn whole at full resolution" : "hard cells drawn at full resolution");
   }
 
   if (m_debrisSplit.size() > 256)
@@ -835,6 +852,11 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
     return;
 
   if (sky.type == SkyType::Orbital || sky.type == SkyType::Warp) {
+    // Close the aggregate "debris" timer right away so it reads zero instead of the pre-draw setup time;
+    // the debrisSprites/composite sub-timers below cover the real work, matching the parallax pattern.
+    if (m_debugStats)
+      m_renderer->gpuTimerMark("debrisSprites");
+
     Vec2F viewSize = viewScreenSize / viewPixelRatio;
     Vec2F viewCenter = viewSize / 2;
     Vec2D viewMin = Vec2D(sky.starOffset - viewCenter);
@@ -949,13 +971,18 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
           Vec2F spriteSize = info.size * pixelRatio;
           float radius = spriteSize.magnitude() / 2;
           Vec2F screenPosition = debrisPosition * pixelRatio;
+          if (pass != 2)
+            ++m_debrisStatGenerated;
           if (screenPosition[0] + radius < 0 || screenPosition[0] - radius > screenSize[0]
               || screenPosition[1] + radius < 0 || screenPosition[1] - radius > screenSize[1])
             continue;
+          if (pass != 2)
+            ++m_debrisStatDrawn;
 
           float debrisAngle = fmod(Constants::deg2rad * debrisItem.second.second * sky.epochTime, Constants::pi * 2) + sky.starRotation;
 
           if (wholeSprite) {
+            m_debrisStatArea += spriteSize[0] * spriteSize[1];
             drawOrbiter(pixelRatio, screenSize, sky, {SkyOrbiterType::SpaceDebris, 1.0f, debrisAngle, debrisItem.second.first, debrisPosition});
             continue;
           }
@@ -978,6 +1005,10 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
             float maxY = std::max(std::max(p0[1], p1[1]), std::max(p2[1], p3[1]));
             if (maxX < 0 || minX > screenSize[0] || maxY < 0 || minY > screenSize[1])
               continue;
+            if (pass == 2)
+              m_debrisStatSharpArea += (double)(cell.width() * cell.height()) * pixelRatio * pixelRatio;
+            else
+              m_debrisStatArea += (double)(cell.width() * cell.height()) * pixelRatio * pixelRatio;
             m_renderer->immediatePrimitives().emplace_back(std::in_place_type_t<RenderQuad>(), info.texture,
                 p0, Vec2F(cell.xMin(), cell.yMin()),
                 p1, Vec2F(cell.xMax(), cell.yMin()),
@@ -994,6 +1025,9 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
 
     m_renderer->flush();
 
+    if (m_debugStats)
+      m_renderer->gpuTimerMark("debrisComposite");
+
     if (smallBuffer) {
       if (m_renderer->switchEffectConfig(compositeEffect)) {
         RenderQuad quad(
@@ -1008,11 +1042,25 @@ void EnvironmentPainter::renderDebrisFields(float viewPixelRatio, Vec2F const& v
       m_renderer->switchEffectConfig(previousEffect);
 
       // Images with hard-edged detail go straight onto the world at full resolution.
+      if (m_debugStats)
+        m_renderer->gpuTimerMark("debrisSharp");
       for (auto& draw : fieldDraws)
         draw(2, viewPixelRatio, viewScreenSize);
       m_renderer->flush();
     }
 
+    if (m_debugStats && ++m_debrisStatFrames >= 300) {
+      double screenArea = (double)(screenSize[0] * screenSize[1]);
+      Logger::info("Debris stats (average per frame over 300 frames): {} generated, {} drawn, {:.2f} screens of sprite area, {:.2f} screens at full resolution, {}",
+          m_debrisStatGenerated / 300, m_debrisStatDrawn / 300, m_debrisStatArea / 300 / screenArea,
+          m_debrisStatSharpArea / 300 / (double)(viewScreenSize[0] * viewScreenSize[1]),
+          resolutionDiv == 8 ? "eighth resolution" : resolutionDiv == 4 ? "quarter resolution" : resolutionDiv == 2 ? "half resolution" : "full resolution");
+      m_debrisStatFrames = 0;
+      m_debrisStatGenerated = 0;
+      m_debrisStatDrawn = 0;
+      m_debrisStatArea = 0;
+      m_debrisStatSharpArea = 0;
+    }
   }
 }
 
@@ -1287,13 +1335,14 @@ void EnvironmentPainter::renderSky(Vec2F const& screenSize, SkyRenderData const&
 void EnvironmentPainter::clearParallaxPlan() {
   m_parallaxPlan.clear();
   m_parallaxOccluders.clear();
+  m_parallaxPlanLayers = 0;
   m_parallaxPlanned = false;
 }
 
 // Works out which parallax quads are visible, without drawing anything. Run before the sky so that
 // the sky can skip the screen areas an opaque parallax layer will cover.
 void EnvironmentPainter::planParallaxLayers(
-    Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky,
+    Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky, bool gpuTimers,
     List<RectI> const* visibleScreenRects) {
 
   // Note: the "parallax space" referenced below is a grid where the scale of each cell is the size of the parallax image
@@ -1312,11 +1361,23 @@ void EnvironmentPainter::planParallaxLayers(
   auto& pending = m_parallaxPlan;
   Vec2F screenSize = Vec2F(camera.screenSize());
 
+  size_t parallaxFrameLayers = 0;
+
+  size_t layerIndex = 0;
   for (auto& layer : layers) {
+    ++layerIndex;
     if (layer.alpha == 0)
       continue;
+    ++parallaxFrameLayers;
 
     PendingLayer pendingLayer;
+    if (m_debugStats || gpuTimers) {
+      String name = strf("p{}:{}", layerIndex, AssetPath(layer.textures.first()).basePath.rsplit("/", 1).last());
+      if (gpuTimers)
+        pendingLayer.timerName = name;
+      pendingLayer.statName = name;
+    }
+
     Vec4B drawColor;
     if (layer.unlit || layer.lightMapped)
       drawColor = Vec4B(255, 255, 255, floor(255 * layer.alpha));
@@ -1333,6 +1394,10 @@ void EnvironmentPainter::planParallaxLayers(
     if (!texture) continue;
     Vec2F parallaxSize = Vec2F(texture->size());
     Vec2F parallaxPixels = parallaxSize * camera.pixelRatio();
+    if (m_debugStats)
+      pendingLayer.statInfo = strf("{} ({}x{}, alpha {:.2f}, parallax {:.2f}x{:.2f}, repeat {}/{}, {})", first, (int)parallaxSize[0],
+          (int)parallaxSize[1], layer.alpha, layer.parallaxValue[0], layer.parallaxValue[1], layer.repeat[0] ? "yes" : "no",
+          layer.repeat[1] ? "yes" : "no", layer.unlit ? "unlit" : (layer.lightMapped ? "lightMapped" : "lit"));
 
     // texture offset in *screen pixel space*
     Vec2F parallaxOffset = layer.parallaxOffset * camera.pixelRatio();
@@ -1583,6 +1648,7 @@ void EnvironmentPainter::planParallaxLayers(
     }
   }
 
+  m_parallaxPlanLayers = parallaxFrameLayers;
 }
 
 List<RectI> EnvironmentPainter::visibleRectsOutsideOpaqueParallax(List<RectI> const& visibleRects, int screenWidth, int screenHeight, size_t maxPieces, bool& ok) const {
@@ -1618,12 +1684,16 @@ void EnvironmentPainter::setParallaxFastShader(bool enabled) {
 }
 
 void EnvironmentPainter::renderParallaxLayers(
-    Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky,
+    Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky, bool gpuTimers,
     List<RectI> const* visibleScreenRects) {
   if (!m_parallaxPlanned)
-    planParallaxLayers(parallaxWorldPosition, camera, layers, sky, visibleScreenRects);
+    planParallaxLayers(parallaxWorldPosition, camera, layers, sky, gpuTimers, visibleScreenRects);
 
   auto& primitives = m_renderer->immediatePrimitives();
+  Vec2F screenSize = Vec2F(camera.screenSize());
+  double parallaxFrameArea = 0;
+  size_t parallaxFrameQuads = 0;
+  size_t parallaxFrameLayers = m_parallaxPlanLayers;
 
   // world_parallax has the same output as world.frag for quads without light map, with much less shader
   // to run per pixel. Light mapped layers need world.frag.
@@ -1637,12 +1707,56 @@ void EnvironmentPainter::renderParallaxLayers(
       && m_renderer->switchEffectConfig("world_parallax");
 
   for (auto& layer : m_parallaxPlan) {
+    if (gpuTimers)
+      m_renderer->gpuTimerMark(layer.timerName);
     for (auto& quad : layer.visible) {
+      parallaxFrameQuads++;
+      parallaxFrameArea += (double)(quad.screen.xMax() - quad.screen.xMin()) * (double)(quad.screen.yMax() - quad.screen.yMin());
       primitives.emplace_back(std::in_place_type_t<RenderQuad>(), std::move(quad.texture),
           RenderVertex{quad.screen.min(), quad.uv.min(), quad.color, quad.lightMapMultiplier},
           RenderVertex{{quad.screen.xMax(), quad.screen.yMin()}, {quad.uv.xMax(), quad.uv.yMin()}, quad.color, quad.lightMapMultiplier},
           RenderVertex{quad.screen.max(), quad.uv.max(), quad.color, quad.lightMapMultiplier},
           RenderVertex{{quad.screen.xMin(), quad.screen.yMax()}, {quad.uv.xMin(), quad.uv.yMax()}, quad.color, quad.lightMapMultiplier});
+    }
+  }
+
+  if (m_debugStats) {
+    m_parallaxStatArea += parallaxFrameArea;
+    m_parallaxStatQuads += parallaxFrameQuads;
+    m_parallaxStatLayers += parallaxFrameLayers;
+    for (auto const& layer : m_parallaxPlan) {
+      if (layer.statName.empty())
+        continue;
+      auto& accum = m_parallaxLayerAccums[layer.statName];
+      if (accum.info.empty()) {
+        accum.info = layer.statInfo;
+        m_parallaxLayerOrder.append(layer.statName);
+      }
+      for (auto const& quad : layer.quads) {
+        ++accum.plannedQuads;
+        accum.plannedArea += (double)(quad.screen.xMax() - quad.screen.xMin()) * (double)(quad.screen.yMax() - quad.screen.yMin());
+      }
+      for (auto const& quad : layer.visible) {
+        ++accum.visibleQuads;
+        accum.visibleArea += (double)(quad.screen.xMax() - quad.screen.xMin()) * (double)(quad.screen.yMax() - quad.screen.yMin());
+      }
+    }
+    if (++m_parallaxStatFrames >= 300) {
+      double screenArea = (double)(screenSize[0] * screenSize[1]);
+      Logger::info("Parallax stats (average per frame over 300 frames): {:.2f} screens of area, {} quads, {} layers",
+          m_parallaxStatArea / 300.0 / screenArea, m_parallaxStatQuads / 300, m_parallaxStatLayers / 300);
+      for (auto const& name : m_parallaxLayerOrder) {
+        auto const& accum = m_parallaxLayerAccums[name];
+        Logger::info("Parallax layer {}: {:.3f} of {:.3f} screens visible, {:.1f} of {:.1f} quads visible, {}", name,
+            accum.visibleArea / 300.0 / screenArea, accum.plannedArea / 300.0 / screenArea, accum.visibleQuads / 300.0,
+            accum.plannedQuads / 300.0, accum.info);
+      }
+      m_parallaxLayerOrder.clear();
+      m_parallaxLayerAccums.clear();
+      m_parallaxStatFrames = 0;
+      m_parallaxStatArea = 0;
+      m_parallaxStatQuads = 0;
+      m_parallaxStatLayers = 0;
     }
   }
 
@@ -1661,6 +1775,10 @@ void EnvironmentPainter::drawRays(float pixelRatio, SkyRenderData const& sky, Ve
   if (alpha <= 0.0f)
     return;
 
+  m_rayFrameRays = 0;
+  m_rayFramePolygons = 0;
+  m_rayFrameArea = 0.0;
+
   // Splitting every ray into many tiny pieces for a highly fragmented but almost fully visible area costs
   // more in geometry than it saves in hidden pixels; in that case draw the rays over the whole screen.
   List<RectI> const* rayRects = visibleScreenRects;
@@ -1675,8 +1793,13 @@ void EnvironmentPainter::drawRays(float pixelRatio, SkyRenderData const& sky, Ve
         visibleArea += (double)(x1 - x0) * (double)(y1 - y0);
     }
     double screenArea = (double)screenSize[0] * (double)screenSize[1];
-    if (visibleScreenRects->size() > 64 && visibleArea > screenArea * 0.85)
+    if (m_debugStats)
+      m_rayStatRects += visibleScreenRects->size();
+    if (visibleScreenRects->size() > 64 && visibleArea > screenArea * 0.85) {
       rayRects = nullptr;
+      if (m_debugStats)
+        ++m_rayStatFallback;
+    }
   }
 
   // Rays are untextured triangles with only a vertex colour, so use a lighter shader than world.frag
@@ -1708,6 +1831,23 @@ void EnvironmentPainter::drawRays(float pixelRatio, SkyRenderData const& sky, Ve
   m_renderer->flush();
   if (rayEffect)
     m_renderer->switchEffectConfig(previousEffect);
+
+  if (m_debugStats) {
+    m_rayStatRays += m_rayFrameRays;
+    m_rayStatPolygons += m_rayFramePolygons;
+    m_rayStatArea += m_rayFrameArea;
+    if (++m_rayStatFrames >= 300) {
+      double screenArea = (double)screenSize[0] * (double)screenSize[1];
+      Logger::info("Ray stats (average per frame over 300 frames): {:.1f} rays, {:.1f} triangles, {:.2f} screens of ray area, {:.1f} visible rects, {} full-screen fallbacks",
+          m_rayStatRays / 300.0, m_rayStatPolygons / 300.0, m_rayStatArea / 300.0 / screenArea, m_rayStatRects / 300.0, m_rayStatFallback);
+      m_rayStatFrames = 0;
+      m_rayStatRays = 0;
+      m_rayStatPolygons = 0;
+      m_rayStatRects = 0;
+      m_rayStatFallback = 0;
+      m_rayStatArea = 0.0;
+    }
+  }
 }
 
 void EnvironmentPainter::drawRay(float pixelRatio,
@@ -1738,6 +1878,7 @@ void EnvironmentPainter::drawRay(float pixelRatio,
   // A quad that blends nothing is invisible; do not send it to the GPU.
   if (sideAlphaA[3] == 0 && sideAlphaB[3] == 0)
     return;
+  ++m_rayFrameRays;
 
   Vec2F farDirectionA(std::cos(angle + width), std::sin(angle + width));
   Vec2F nearDirectionA = farDirectionA * (SunRadius * pixelRatio);
@@ -1750,9 +1891,15 @@ void EnvironmentPainter::drawRay(float pixelRatio,
 
   // Same two triangles as the old quad, cropped to the screen (and, when tiles cover part of it, to the
   // screen areas the tiles leave visible, so hidden pixels are not shaded).
+  auto addPolygon = [&](double area) {
+    if (area >= 0.0 && m_debugStats) {
+      ++m_rayFramePolygons;
+      m_rayFrameArea += area;
+    }
+  };
   auto emitRayTriangle = [&](Vec2F const& a, int aa, Vec2F const& b, int ab, Vec2F const& c, int ac) {
     if (!visibleScreenRects || visibleScreenRects->empty()) {
-      appendClippedRayTriangle(m_renderer, screenSize, RayColor, a, aa, b, ab, c, ac);
+      addPolygon(appendClippedRayTriangle(m_renderer, screenSize, RayColor, a, aa, b, ab, c, ac));
       return;
     }
     for (RectI const& r : *visibleScreenRects) {
@@ -1760,7 +1907,7 @@ void EnvironmentPainter::drawRay(float pixelRatio,
         continue;
       Vec2F origin((float)r.xMin(), (float)r.yMin());
       Vec2F size((float)(r.xMax() - r.xMin()), (float)(r.yMax() - r.yMin()));
-      appendClippedRayTriangleRect(m_renderer, origin, size, RayColor, a - origin, aa, b - origin, ab, c - origin, ac);
+      addPolygon(appendClippedRayTriangleRect(m_renderer, origin, size, RayColor, a - origin, aa, b - origin, ab, c - origin, ac));
     }
   };
   emitRayTriangle(farA, 0, nearA, sideAlphaA[3], nearB, sideAlphaB[3]);
@@ -1839,7 +1986,11 @@ void EnvironmentPainter::drawOrbiter(float pixelRatio, Vec2F const& screenSize, 
     if (alpha <= 0.0f)
       return;
     Vec2F position = orbiter.position * pixelRatio;
+    if (m_debugStats)
+      m_renderer->gpuTimerMark("rays");
     drawRays(pixelRatio, sky, position, std::max(screenSize[0], screenSize[1]), m_timer, sky.skyAlpha, screenSize, visibleScreenRects);
+    if (m_debugStats)
+      m_renderer->gpuTimerMark("sunSprite");
   }
 
   OrbiterGeometry geom;

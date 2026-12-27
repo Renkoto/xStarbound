@@ -60,6 +60,8 @@ public:
   void renderLiquid(WorldCamera const& camera);
   void renderForeground(WorldCamera const& camera);
 
+  void setDebugStats(bool enabled);
+
   // Draw fully opaque tile quads without blending (default true). Toggling clears cached terrain chunks.
   void setOpaqueSplit(bool split);
   // Crop terrain tile quads to their non-transparent texels (default true). Toggling clears cached terrain chunks.
@@ -94,6 +96,7 @@ private:
     Foreground };
 
   struct LiquidInfo {
+    String name;
     TexturePtr texture;
     Vec4B color;
     Vec3F bottomLightMix;
@@ -103,6 +106,12 @@ private:
   struct LiquidChunk {
     RectI tileRect;
     HashMap<LiquidId, RenderBufferPtr> buffers;
+    size_t quadCount = 0;
+    double areaPixels = 0.0;
+    size_t waterQuads = 0;
+    double waterArea = 0.0;
+    size_t otherQuads = 0;
+    double otherArea = 0.0;
   };
 
   struct TerrainLayerBuffer {
@@ -123,6 +132,7 @@ private:
     uint64_t uncullableCells = 0;
     HashMap<QuadZLevel, List<TerrainLayerBuffer>> layers;
     size_t quadCount = 0;
+    double areaPixels = 0.0;
   };
 
   struct PieceQuadPart {
@@ -130,6 +140,25 @@ private:
     RectF rect;
     bool opaque = false;
   };
+  // One emitted background part, recorded only while gpuTimers statistics are on.
+  struct BackgroundPieceTrace {
+    String texture;
+    String key;
+    RectF texRect;
+    RectF worldRect;
+    Vec2I cell;
+    bool opaque = false;
+  };
+  // Per-frame averaged background part statistics, grouped by key.
+  struct BackgroundPieceStat {
+    size_t quads = 0;
+    double areaPixels = 0.0;
+    size_t offCellQuads = 0;
+    size_t overFgQuads = 0;
+    size_t opaqueQuads = 0;
+    uint8_t alphaClass = 0;
+  };
+  typedef HashMap<String, BackgroundPieceStat> BackgroundPieceStatMap;
   // Null means the original rectangle is used unchanged; an empty list means it draws nothing.
   typedef shared_ptr<List<PieceQuadPart> const> PieceQuadMask;
   typedef HashMap<TerrainLayer, HashMap<QuadZLevel, List<TerrainLayerBuffer>>> TerrainLayerBuffers;
@@ -145,6 +174,14 @@ private:
     List<Vec2I> opaqueCells;
     // Some background quad has fullbright texels, which must not be lit by the cache composite.
     bool fullbrightBackground = false;
+    // Background part breakdown, filled only while gpuTimers statistics are on.
+    List<pair<String, BackgroundPieceStat>> bgPieceStats;
+    size_t bgQuadCount = 0;
+    double bgAreaPixels = 0.0;
+    size_t mgQuadCount = 0;
+    double mgAreaPixels = 0.0;
+    size_t fgQuadCount = 0;
+    double fgAreaPixels = 0.0;
   };
 
 
@@ -176,7 +213,11 @@ private:
   bool produceTerrainPrimitives(HashMap<QuadZLevel, List<RenderPrimitive>>& primitives,
       TerrainLayer terrainLayer, Vec2I const& pos, WorldRenderData const& renderData, String const& renderDirectives = "",
       bool* opaqueCell = nullptr, HashMap<QuadZLevel, List<uint8_t>>* opaqueFlags = nullptr,
-      HashMap<QuadZLevel, List<uint8_t>>* cullableFlags = nullptr);
+      HashMap<QuadZLevel, List<uint8_t>>* cullableFlags = nullptr,
+      List<BackgroundPieceTrace>* bgTrace = nullptr);
+  // Classifies the alpha and colour of a piece texture rectangle: 1 fully opaque, 2 fully black
+  // with any alpha (shadow overlays), 3 other, 0 unknown.
+  uint8_t backgroundPieceAlphaClass(String const& texture, RectF const& texRect);
   // True when every texel of the given piece texture rectangle has full alpha.
   bool pieceRectOpaque(MaterialRenderPieceConstPtr const& piece, RectF const& texCoords);
   // True when every texel a piece quad can sample is fully opaque or fully transparent, and no
@@ -194,8 +235,13 @@ private:
 
   float liquidDrawLevel(float liquidLevel) const;
 
-  List<LiquidInfo> m_liquids;
+  // Logs, once per material, solid foreground blocks that are not treated as occluders (gpuTimers only).
+  void logNonOccludingBlock(WorldRenderData const& renderData, Vec2I const& pos);
 
+  List<LiquidInfo> m_liquids;
+  HashSet<MaterialId> m_nonOccludingLogged;
+
+  bool m_debugStats = false;
   bool m_opaqueSplit = true;
   bool m_tileTrim = true;
   bool m_backgroundCache = false;
@@ -215,7 +261,27 @@ private:
   BackgroundCacheState m_backgroundCachePrevious;
   bool m_backgroundCacheValid = false;
   unsigned m_backgroundCacheAge = BackgroundCacheMinFrames;
+  bool m_backgroundCacheLogged = false;
   bool m_darkTrim = true;
+  size_t m_liquidStatFrames = 0;
+  size_t m_liquidStatQuads = 0;
+  double m_liquidStatArea = 0.0;
+  size_t m_liquidStatWaterQuads = 0;
+  double m_liquidStatWaterArea = 0.0;
+  size_t m_liquidStatOtherQuads = 0;
+  double m_liquidStatOtherArea = 0.0;
+
+  size_t m_tileStatFrames = 0;
+  size_t m_bgTileStatQuads = 0;
+  double m_bgTileStatArea = 0.0;
+  size_t m_bgTileStatDarkQuads = 0;
+  double m_bgTileStatDarkArea = 0.0;
+  BackgroundPieceStatMap m_bgPieceStatAccum;
+  HashMap<String, uint8_t> m_bgPieceAlphaClassCache;
+  size_t m_mgTileStatQuads = 0;
+  double m_mgTileStatArea = 0.0;
+  size_t m_fgTileStatQuads = 0;
+  double m_fgTileStatArea = 0.0;
 
   RendererPtr m_renderer;
   TextureGroupPtr m_textureGroup;

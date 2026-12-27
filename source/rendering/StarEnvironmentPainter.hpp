@@ -30,7 +30,7 @@ public:
   // Optional first step of renderParallaxLayers: computes the visible quads so that parallaxOpaqueRects()
   // can be used to skip hidden sky. renderParallaxLayers then draws the plan. Call clearParallaxPlan() at
   // the start of a frame so a plan that was not drawn is never reused.
-  void planParallaxLayers(Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky,
+  void planParallaxLayers(Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky, bool gpuTimers = false,
       List<RectI> const* visibleScreenRects = nullptr);
   void clearParallaxPlan();
   // Screen rects (x/y min inclusive, max exclusive) that the planned parallax layers cover with fully opaque pixels.
@@ -38,7 +38,7 @@ public:
   // Parts of the given visible rects not covered by parallaxOpaqueRects(). Sets ok to false and returns an
   // empty list when more than maxPieces rectangles would be needed to keep it exact.
   List<RectI> visibleRectsOutsideOpaqueParallax(List<RectI> const& visibleRects, int screenWidth, int screenHeight, size_t maxPieces, bool& ok) const;
-  void renderParallaxLayers(Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky,
+  void renderParallaxLayers(Vec2F parallaxWorldPosition, WorldCamera const& camera, ParallaxLayers const& layers, SkyRenderData const& sky, bool gpuTimers = false,
       List<RectI> const* visibleScreenRects = nullptr);
 
   void cleanup(int64_t textureTimeout);
@@ -49,6 +49,7 @@ public:
   void setParallaxFastShader(bool enabled);
   // Limit orbiter sprites (Sun excluded) to the screen areas where the sky stays visible.
   void setOrbiterClip(bool clip);
+  void setDebugStats(bool enabled);
   // Largest per-texel colour step (0-255) a debris image may have to be drawn into the reduced-resolution
   // debris buffer; images with harder edges are drawn at full resolution instead.
   void setDebrisSharpThreshold(int threshold);
@@ -158,11 +159,45 @@ private:
     List<ParallaxPendingQuad> quads;
     List<ParallaxPendingQuad> visible;
     List<RectI> opaque; // Screen rects (xMin..xMax, yMin..yMax, exclusive) that are fully opaque.
+    String timerName;
+    String statName;
+    String statInfo;
   };
   List<ParallaxPendingLayer> m_parallaxPlan;
   List<RectI> m_parallaxOccluders;
+  size_t m_parallaxPlanLayers = 0;
   bool m_parallaxPlanned = false;
+  bool m_debugStats = false;
   int m_debrisSharpThreshold = 64;
+  size_t m_debrisStatFrames = 0;
+  size_t m_debrisStatGenerated = 0;
+  size_t m_debrisStatDrawn = 0;
+  double m_debrisStatArea = 0;
+  double m_debrisStatSharpArea = 0;
+
+  size_t m_rayStatFrames = 0;
+  size_t m_rayStatRays = 0;
+  size_t m_rayStatPolygons = 0;
+  size_t m_rayStatRects = 0;
+  size_t m_rayStatFallback = 0;
+  double m_rayStatArea = 0;
+  size_t m_rayFrameRays = 0;
+  size_t m_rayFramePolygons = 0;
+  double m_rayFrameArea = 0;
+
+  size_t m_parallaxStatFrames = 0;
+  double m_parallaxStatArea = 0;
+  size_t m_parallaxStatQuads = 0;
+  size_t m_parallaxStatLayers = 0;
+  struct ParallaxLayerAccum {
+    String info;
+    double plannedArea = 0;
+    double visibleArea = 0;
+    size_t plannedQuads = 0;
+    size_t visibleQuads = 0;
+  };
+  HashMap<String, ParallaxLayerAccum> m_parallaxLayerAccums;
+  List<String> m_parallaxLayerOrder;
   bool m_debrisHalfRes = false;
   float m_debrisHalfResMinRatio = 1.0f;
   bool m_debrisQuarterRes = false;

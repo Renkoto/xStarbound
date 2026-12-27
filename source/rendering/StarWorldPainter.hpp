@@ -67,6 +67,7 @@ public:
 private:
   bool m_skyOcclusionAllowed = true;
   void renderParticles(WorldRenderData& renderData, Particle::Layer layer, Directives const& renderDirectives = Directives());
+  void finishParticleStats();
   void renderBars(WorldRenderData& renderData, Directives const& renderDirectives = Directives());
 
   void drawEntityLayer(List<Drawable> drawables, EntityHighlightEffect highlightEffect = EntityHighlightEffect());
@@ -79,6 +80,11 @@ private:
   RendererPtr m_renderer;
 
   EnabledLayers m_enabledLayers;
+  // Frame counter for the layerProfile measurement mode.
+  size_t m_layerProfileFrame = 0;
+
+  // Turns one group of render layers off at a time and logs each change.
+  void applyLayerProfile(EnabledLayers& el);
 
   bool m_fullbrightOverride;
 
@@ -135,6 +141,20 @@ private:
   float m_softParticleMinScreens = 0.5f;
   float m_softParticleMinPixels = 24.0f;
   bool m_currentFullbright = false;
+  bool m_gpuDebugStats = false;
+  size_t m_particleStatFrames = 0;
+  size_t m_particleStatCount[3] = {0, 0, 0};
+  size_t m_particleStatTextured[3] = {0, 0, 0};
+  size_t m_particleStatQuadLarge[3] = {0, 0, 0};
+  double m_particleStatArea[3] = {0.0, 0.0, 0.0};
+  double m_particleStatQuadArea[3] = {0.0, 0.0, 0.0};
+  double m_particleStatSoftArea[3] = {0.0, 0.0, 0.0};
+  size_t m_particleStatSoftRuns = 0;
+  size_t m_particleStatSoftQuads = 0;
+  size_t m_particleStatSkippedRuns = 0;
+  double m_particleStatSkippedArea = 0.0;
+  double m_particleStatBufferedArea = 0.0;
+  HashMap<AssetPath, bool> m_loggedParticleImages;
 };
 
 } // namespace Star

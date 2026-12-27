@@ -891,6 +891,167 @@ void OpenGl20Renderer::setTileGridSize(Vec2U tileGridSize) {
   }
 }
 
+void OpenGl20Renderer::setGpuTimersEnabled(bool enabled) {
+  m_gpuTimersEnabled = enabled;
+}
+
+void OpenGl20Renderer::gpuTimerMark(String const& name) {
+  if (!GLEW_VERSION_3_3 && !GLEW_ARB_timer_query) {
+    if (!m_gpuTimersUnsupportedLogged) {
+      Logger::warn("GPU timers requested, but the driver doesn't support timer queries.");
+      m_gpuTimersUnsupportedLogged = true;
+    }
+    return;
+  }
+
+  flush();
+
+  if (m_gpuActiveQuery) {
+    glEndQuery(GL_TIME_ELAPSED);
+    m_gpuPendingQueries.append({m_gpuActiveName, m_gpuActiveQuery, m_gpuActiveFrame});
+    m_gpuActiveQuery = 0;
+  }
+
+  if (name.empty())
+    return;
+
+  if (m_gpuFreeQueries.empty()) {
+    GLuint id = 0;
+    glGenQueries(1, &id);
+    m_gpuFreeQueries.append(id);
+  }
+  m_gpuActiveQuery = m_gpuFreeQueries.takeLast();
+  m_gpuActiveName = name;
+  m_gpuActiveFrame = m_gpuFrameIndex;
+  glBeginQuery(GL_TIME_ELAPSED, m_gpuActiveQuery);
+}
+
+// Reads back finished timer queries without stalling and logs an average every few hundred frames.
+void OpenGl20Renderer::collectGpuTimers() {
+  if (m_gpuFramePending) {
+    GLuint available = 0;
+    glGetQueryObjectuiv(m_gpuFrameEndQuery, GL_QUERY_RESULT_AVAILABLE, &available);
+    if (available) {
+      GLuint64 start = 0, end = 0;
+      glGetQueryObjectui64v(m_gpuFrameStartQuery, GL_QUERY_RESULT, &start);
+      glGetQueryObjectui64v(m_gpuFrameEndQuery, GL_QUERY_RESULT, &end);
+      if (end > start)
+        m_gpuFrameTotalMs += (end - start) / 1.0e6;
+      ++m_gpuFrameSamples;
+      m_gpuFramePending = false;
+    }
+  }
+
+  if (m_gpuPendingQueries.empty() && !m_gpuActiveQuery && m_gpuFrameSamples == 0 && m_gpuTimerOrder.empty() && !m_gpuFramePending)
+    return;
+
+  auto finishCollectingFrame = [this]() {
+    if (m_gpuCollectingFrame.stages.empty())
+      return;
+    // Keep the three slowest frames of the window in fixed slots.
+    size_t slot = m_gpuWorstCount;
+    if (m_gpuWorstCount < 3) {
+      ++m_gpuWorstCount;
+    } else {
+      slot = 0;
+      for (size_t i = 1; i < 3; ++i) {
+        if (m_gpuWorstFrames[i].total < m_gpuWorstFrames[slot].total)
+          slot = i;
+      }
+      if (m_gpuCollectingFrame.total <= m_gpuWorstFrames[slot].total) {
+        m_gpuCollectingFrame = GpuWorstFrame();
+        return;
+      }
+    }
+    m_gpuWorstFrames[slot] = std::move(m_gpuCollectingFrame);
+    m_gpuCollectingFrame = GpuWorstFrame();
+  };
+
+  while (!m_gpuPendingQueries.empty()) {
+    auto& front = m_gpuPendingQueries.first();
+    GLuint available = 0;
+    glGetQueryObjectuiv(front.query, GL_QUERY_RESULT_AVAILABLE, &available);
+    if (!available)
+      break;
+    GLuint nanoseconds = 0;
+    glGetQueryObjectuiv(front.query, GL_QUERY_RESULT, &nanoseconds);
+    double ms = nanoseconds / 1.0e6;
+    if (!m_gpuTimerTotals.contains(front.name))
+      m_gpuTimerOrder.append(front.name);
+    m_gpuTimerTotals[front.name] += ms;
+    double& stageMax = m_gpuTimerMaxes[front.name];
+    stageMax = std::max(stageMax, ms);
+
+    if (front.frame != m_gpuCollectingFrameIndex) {
+      finishCollectingFrame();
+      m_gpuCollectingFrameIndex = front.frame;
+    }
+    bool found = false;
+    for (auto& stage : m_gpuCollectingFrame.stages) {
+      if (stage.first == front.name) {
+        stage.second += ms;
+        found = true;
+        break;
+      }
+    }
+    if (!found)
+      m_gpuCollectingFrame.stages.append({front.name, ms});
+    m_gpuCollectingFrame.total += ms;
+
+    m_gpuFreeQueries.append(front.query);
+    m_gpuPendingQueries.eraseAt(0);
+  }
+
+  if (++m_gpuTimerFrames >= 300) {
+    String report;
+    double total = 0;
+    for (auto const& name : m_gpuTimerOrder) {
+      double average = m_gpuTimerTotals[name] / m_gpuTimerFrames;
+      total += average;
+      report += strf("{}: {:.2f} ms, ", name, average);
+    }
+    String frameReport = m_gpuFrameSamples > 0 ? strf("frameAll: {:.2f} ms, ", m_gpuFrameTotalMs / m_gpuFrameSamples) : String();
+    Logger::info("GPU stage times (average over {} frames): {}{}total: {:.2f} ms", m_gpuTimerFrames, report, frameReport, total);
+
+    // Spikes are invisible in the averages, so also report the slowest frames and the slowest single stage times.
+    String maxReport;
+    for (auto const& name : m_gpuTimerOrder) {
+      double stageMax = m_gpuTimerMaxes.value(name, 0.0);
+      if (stageMax >= 0.3)
+        maxReport += strf("{}: {:.2f} ms, ", name, stageMax);
+    }
+    Logger::info("GPU stage maxima (over {} frames): {}", m_gpuTimerFrames, maxReport.empty() ? String("all below 0.3 ms") : maxReport);
+    for (size_t f = 0; f < m_gpuWorstCount; ++f) {
+      GpuWorstFrame const& frame = m_gpuWorstFrames[f];
+      size_t count = frame.stages.size();
+      List<bool> used(count, false);
+      String stageReport;
+      for (size_t n = 0; n < 6; ++n) {
+        size_t best = count;
+        for (size_t i = 0; i < count; ++i) {
+          if (!used[i] && (best == count || frame.stages[i].second > frame.stages[best].second))
+            best = i;
+        }
+        if (best == count || frame.stages[best].second < 0.2)
+          break;
+        used[best] = true;
+        stageReport += strf("{} {:.2f}, ", frame.stages[best].first, frame.stages[best].second);
+      }
+      Logger::info("GPU slow frame: {:.2f} ms named total [{}]", frame.total, stageReport);
+    }
+
+    m_gpuTimerTotals.clear();
+    m_gpuTimerMaxes.clear();
+    for (auto& frame : m_gpuWorstFrames)
+      frame = GpuWorstFrame();
+    m_gpuWorstCount = 0;
+    m_gpuTimerOrder.clear();
+    m_gpuTimerFrames = 0;
+    m_gpuFrameTotalMs = 0;
+    m_gpuFrameSamples = 0;
+  }
+}
+
 void OpenGl20Renderer::setFrameBufferHdr(String const& frameBufferId, bool hdr) {
   if (auto ptr = m_frameBuffers.ptr(frameBufferId))
     (*ptr)->setReducedPrecision(!hdr);
@@ -1172,6 +1333,24 @@ void OpenGl20Renderer::clearDefaultFramebuffer() {
 }
 
 void OpenGl20Renderer::startFrame() {
+  collectGpuTimers();
+
+  if (m_gpuTimersEnabled && !m_gpuFramePending && (GLEW_VERSION_3_3 || GLEW_ARB_timer_query)) {
+    if (!m_gpuFrameStartQuery)
+      glGenQueries(1, &m_gpuFrameStartQuery);
+    if (!m_gpuFrameEndQuery)
+      glGenQueries(1, &m_gpuFrameEndQuery);
+    if (m_gpuFrameStartQuery && m_gpuFrameEndQuery) {
+      glQueryCounter(m_gpuFrameStartQuery, GL_TIMESTAMP);
+      m_gpuFrameActive = true;
+    }
+  }
+
+  if (m_gpuTimersEnabled) {
+    ++m_gpuFrameIndex;
+    gpuTimerMark("clears");
+  }
+
   if (m_scissorRect)
     glDisable(GL_SCISSOR_TEST);
 
@@ -1196,6 +1375,8 @@ void OpenGl20Renderer::startFrame() {
   if (m_scissorRect)
     glEnable(GL_SCISSOR_TEST);
 
+  if (m_gpuTimersEnabled)
+    gpuTimerMark("");
 }
 
 void OpenGl20Renderer::finishFrame() {
@@ -1218,6 +1399,12 @@ void OpenGl20Renderer::finishFrame() {
 
   // Blit if another shader hasn't
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+  if (m_gpuFrameActive && (GLEW_VERSION_3_3 || GLEW_ARB_timer_query)) {
+    glQueryCounter(m_gpuFrameEndQuery, GL_TIMESTAMP);
+    m_gpuFrameActive = false;
+    m_gpuFramePending = true;
+  }
 
   if (DebugEnabled)
     logGlErrorSummary("OpenGL errors this frame");

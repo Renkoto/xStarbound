@@ -37,6 +37,8 @@ public:
   void setFrameBufferHdr(String const& frameBufferId, bool hdr) override;
   void setBlendModeOverride(Maybe<BlendMode> const& mode) override;
   void setWorldDirectToScreen(bool direct) override;
+  void gpuTimerMark(String const& name) override;
+  void setGpuTimersEnabled(bool enabled) override;
   Vec2U currentFrameBufferSize() const override;
   String currentEffectName() const override;
 
@@ -302,6 +304,41 @@ private:
   StringMap<Image> m_uploadedImages;
   StringMap<RefPtr<GlFrameBuffer>> m_frameBuffers;
 
+  void collectGpuTimers();
+
+  bool m_gpuTimersEnabled = false;
+  bool m_gpuTimersUnsupportedLogged = false;
+  GLuint m_gpuActiveQuery = 0;
+  String m_gpuActiveName;
+  unsigned m_gpuActiveFrame = 0;
+  struct GpuPendingQuery {
+    String name;
+    GLuint query;
+    unsigned frame;
+  };
+  struct GpuWorstFrame {
+    double total = 0;
+    List<pair<String, double>> stages;
+  };
+  List<GpuPendingQuery> m_gpuPendingQueries;
+  List<GLuint> m_gpuFreeQueries;
+  StringMap<double> m_gpuTimerTotals;
+  // Slowest stage times seen in the current report window, and the slowest whole frames with their stage breakdown.
+  StringMap<double> m_gpuTimerMaxes;
+  GpuWorstFrame m_gpuWorstFrames[3];
+  size_t m_gpuWorstCount = 0;
+  GpuWorstFrame m_gpuCollectingFrame;
+  unsigned m_gpuFrameIndex = 0;
+  unsigned m_gpuCollectingFrameIndex = 0;
+  List<String> m_gpuTimerOrder;
+  unsigned m_gpuTimerFrames = 0;
+  // Timestamps around the whole GL work of a frame, including work outside the named stages.
+  GLuint m_gpuFrameStartQuery = 0;
+  GLuint m_gpuFrameEndQuery = 0;
+  bool m_gpuFrameActive = false;
+  bool m_gpuFramePending = false;
+  double m_gpuFrameTotalMs = 0;
+  unsigned m_gpuFrameSamples = 0;
   RefPtr<GlFrameBuffer> m_currentFrameBuffer;
   BlendMode m_currentBlendMode = BlendMode::Alpha;
   Maybe<BlendMode> m_blendModeOverride;
